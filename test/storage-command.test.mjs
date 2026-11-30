@@ -32,7 +32,7 @@ test('storage command counts hardlinks once and preserves every byte', async (t)
 });
 
 test('storage command rejects ambiguous scope and invalid budgets', async () => {
-  for (const args of [[], ['usage'], ['usage', '/'], ['usage', 'relative'],
+  for (const args of [[], ['usage'], ['usage', '/'], ['usage', 'relative'], ['usage', '/owned/link/../data'],
     ['usage', '/tmp', '--max-ms', '0'], ['usage', '/tmp', '--max-entries', '1e3'],
     ['usage', '/tmp', '--max-ms', '60001'], ['delete', '/tmp']]) {
     const result = await call(args, process.cwd());

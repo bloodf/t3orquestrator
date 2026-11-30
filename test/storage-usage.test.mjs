@@ -81,6 +81,18 @@ test('missing and unreadable paths explicitly mark partial totals incomplete', a
   assert.equal(measured.logicalBytes, 0);
 });
 
+test('raw parent traversal is rejected before normalization can erase a symlink ancestor', async (t) => {
+  const { base, root } = await fixture(t);
+  await fs.mkdir(path.join(base, 'outside', 'sub'), { recursive: true });
+  await fs.writeFile(path.join(root, 'data'), 'wrong target');
+  await fs.writeFile(path.join(base, 'outside', 'data'), 'literal target');
+  await fs.symlink(path.join(base, 'outside', 'sub'), path.join(root, 'link'));
+  const literal = `${root}/link/../data`; // path.join would erase the component under test
+  assert.equal(await fs.readFile(literal, 'utf8'), 'literal target');
+  await assert.rejects(measureStorageUsage([literal]), TypeError);
+  await assert.rejects(measureStorageUsage([`${root}/sub/../data`]), TypeError);
+});
+
 test('vanishing files and changed metadata are incomplete', async (t) => {
   const { root } = await fixture(t);
   const file = path.join(root, 'data');
