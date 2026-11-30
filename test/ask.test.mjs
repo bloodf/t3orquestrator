@@ -29,7 +29,7 @@ function fakeT3(p, world) {
       const status = q.length > 1 ? q.shift() : q[0];
       return ok({
         thread: {
-          threadId: 'ask-th', projectId: 'pr', status, itemCount: 2, updatedAt: '2026-11-12T12:00:00.000Z', providerInstanceId: 'pb', model: 'm4', pendingRequestCount: 0,
+          threadId: args[2], projectId: 'pr', status, itemCount: 2, updatedAt: new Date(world.clock()).toISOString(), providerInstanceId: 'pb', model: 'm4', pendingRequestCount: 0,
         },
         messages: status === 'completed' ? [{ role: 'assistant', runId: 'r', text: world.replies?.[args[2]] ?? world.reply }] : [],
       });
@@ -41,9 +41,10 @@ function fakeT3(p, world) {
 
 async function orq(args, p, world = {}, { stdin = 'Which port should the server use?\nThe order says 8080, the test 9090.', env = {} } = {}) {
   const w = { statuses: ['completed'], reply: 'ANSWER: use 8080\nThe config sets it.', ...world };
+  let now = NOW;
+  w.clock = () => now;
   const t3 = fakeT3(p, w);
   const out = []; const err = [];
-  let now = NOW;
   const code = await run(args, {
     stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => err.push(x) }, env: { ...p.env, ...env }, cwd: p.repo,
     now: () => now, sleep: async (ms) => { now += ms; }, stdin: async () => stdin,
@@ -111,9 +112,10 @@ test('ask: every failure ends in escalate: no decision, exit 0', async (t) => {
   const fresh = await makeProject(t, [unitSpec('a')]);
   const start = await orq(['ask'], fresh, { startFail: true });
   assert.equal(start.code, 0);
-  assert.match(start.out, /^escalate: no decision \(start failed on \S+; tried pb::m4, \S+, \S+\)\n$/);
-  assert.deepEqual(await leases(fresh), []);
-  assert.deepEqual((await asks(fresh)).asks.map((a) => [a.n, a.status, a.threadId]), [[1, 'failed', null], [2, 'failed', null], [3, 'failed', null]]); // each try recorded
+  assert.match(start.out, /START_OUTCOME_UNCERTAIN/);
+  assert.equal(starts(start).length, 1, 'an unknown start is not retried under a new decision number');
+  assert.equal((await leases(fresh))[0].startPending, true);
+  assert.deepEqual((await asks(fresh)).asks.map((a) => [a.n, a.status, a.threadId]), [[1, 'failed', null]]);
 
   const cooled = await makeProject(t, [unitSpec('a')]);
   const reg = await readJson(path.join(cooled.home, 'registry.json'));
@@ -319,7 +321,7 @@ test('ask: --show twice on an ended decision counts the model once; a long decis
   assert.equal(m.outcomes.decide.attempts, 1);
 });
 
-test('ask: a decision thread that fails, or does not start, is retried on the next model before escalating', async (t) => {
+test('ask: terminal failure retries, but an uncertain start retains its slot without replacement', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   const r = await orq(['ask'], p, { threadStatuses: { 'ask-th': ['running', 'failed'] } });
   assert.equal(r.out, 'answer: use 8080\n  The config sets it.\n');
@@ -329,8 +331,10 @@ test('ask: a decision thread that fails, or does not start, is retried on the ne
 
   const q = await makeProject(t, [unitSpec('a')]);
   const s = await orq(['ask'], q, { startFails: 1 });
-  assert.equal(s.out, 'answer: use 8080\n  The config sets it.\n');
-  assert.deepEqual((await asks(q)).asks.map((a) => [a.status, a.key]), [['failed', 'pb::m4'], ['answered', 'pa::m3']]);
+  assert.match(s.out, /START_OUTCOME_UNCERTAIN/);
+  assert.equal(starts(s).length, 1);
+  assert.equal((await leases(q))[0].startPending, true);
+  assert.deepEqual((await asks(q)).asks.map((a) => [a.status, a.key]), [['failed', 'pb::m4']]);
 
   const one = await makeProject(t, [unitSpec('a')], {
     registry: { version: 1, syncedAt: 1, instances: { pb: { enabled: true, constraints: [], limit: null, failures: 0, cooldownUntil: null } }, models: { 'pb::m4': REGISTRY.models['pb::m4'] } },

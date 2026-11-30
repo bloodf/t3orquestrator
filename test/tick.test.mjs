@@ -90,7 +90,7 @@ test('rule 1: completed thread moves to gating, removes the lease and starts a g
   assert.deepEqual(evTypes(r), ['thread-ended:a']);
   assert.equal(r.events[0].status, 'completed');
   assert.deepEqual(r.actions, [
-    { type: 'lease-remove', unit: 'a', threadId: 't-a' },
+    { type: 'lease-remove', unit: 'a', threadId: 't-a', terminal: { id: 't-a', status: 'completed', updatedAt: NOW - MIN } },
     { type: 'mark-alive', unit: 'a', key: 'a::m2' },
     { type: 'gate-start', unit: 'a', attempt: 1 },
   ]);
@@ -103,6 +103,13 @@ test('rule 1: a completed thread older than the feedback is not taken as the new
   assert.deepEqual(stale.events, []);
   const fresh = go(events, { threads: { 't-a': thread('t-a', { status: 'completed', updatedAt: NOW + 1 }) } });
   assert.deepEqual(evTypes(fresh), ['thread-ended:a']);
+});
+
+test('missing telemetry abandons the owner without freeing a launch slot in the same poll', () => {
+  const r = go([launched('a')], { cap: 1, leases: [lease('t-a')], threads: {} });
+  assert.equal(r.actions.some((a) => a.type === 'lease-remove'), false);
+  assert.equal(r.actions.some((a) => a.type === 'lease-abandon' && a.threadId === 't-a'), true);
+  assert.deepEqual(launches(r), []);
 });
 
 test('rule 2: pass records success (first pass) and integrates', () => {
@@ -167,7 +174,7 @@ test('rule 3: provider failure removes the lease, records failure, and relaunche
   const r = go([launched('a')], { threads: { 't-a': thread('t-a', { status: 'failed' }) } });
   assert.deepEqual(evTypes(r), ['thread-ended:a']);
   assert.deepEqual(r.actions.slice(0, 2), [
-    { type: 'lease-remove', unit: 'a', threadId: 't-a' },
+    { type: 'lease-remove', unit: 'a', threadId: 't-a', terminal: { id: 't-a', status: 'failed', updatedAt: NOW - MIN } },
     { type: 'record-failure', unit: 'a', key: 'a::m2', job: 'implement', kind: 'unknown' },
   ]);
   const [l] = launches(r);
@@ -713,7 +720,7 @@ test('limit: the unit relaunches at once on another instance and family; no fail
   const r = go([launched('a')], { registry: mixed, plan: plan1, threads: { 't-a': thread('t-a', { status: 'failed', limit: LIMIT }) } });
   assert.deepEqual(r.events.map((e) => [e.type, e.status, e.limit]), [['thread-ended', 'failed', LIMIT]]);
   assert.deepEqual(r.actions.slice(0, 2), [
-    { type: 'lease-remove', unit: 'a', threadId: 't-a' },
+    { type: 'lease-remove', unit: 'a', threadId: 't-a', terminal: { id: 't-a', status: 'failed', updatedAt: NOW - MIN } },
     { type: 'record-limit', unit: 'a', key: 'a::m2', limit: LIMIT },
   ]);
   const [l] = launches(r);

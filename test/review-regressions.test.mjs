@@ -10,6 +10,7 @@ import { writeLease, listLeases, countActive } from '../lib/leases.mjs';
 import { reserveResourceClaim, confirmResourceClaim, listResourceClaims } from '../lib/resource-budget.mjs';
 import { tendLeases } from '../lib/reconcile.mjs';
 import { withMachine } from '../lib/launch.mjs';
+import { tick } from '../lib/tick.mjs';
 import { makeProject, unitSpec } from './support/project.mjs';
 
 const NOW = Date.now();
@@ -25,12 +26,25 @@ for (const kind of [undefined, 'review', 'ask']) {
       await writeLease(path.join(p.home, 'leases'), { threadId: 'owner', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: NOW, runStartedAt: NOW, resourceClaimId: 'claim', ...(kind ? { kind } : {}) });
     });
     await tendLeases(fx, await readState(p.repo), {});
+    if (!kind) {
+      await commit(p.repo, () => [
+        { type: 'plan-started', unit: null, at: NOW - 1, planId: 'p', baseSha: p.baseSha, integrationBranch: 'orq/p/integration' },
+        { type: 'launched', unit: 'a', at: NOW, attempt: 1, threadId: 'owner', key: 'pa::m2', instance: 'pa', model: 'm2', branch: 'orq/p/a-a1', baseSha: p.baseSha, tier: 2 },
+      ]);
+      const result = tick({ plan: JSON.parse(await fs.readFile(path.join(p.repo, '.orq/plan.json'))),
+        state: await readState(p.repo), threads: {}, registry: JSON.parse(await fs.readFile(path.join(p.home, 'registry.json'))),
+        rules: JSON.parse(await fs.readFile(new URL('../playbook/routing.json', import.meta.url))),
+        leases: await listLeases(path.join(p.home, 'leases')), cap: 1, gates: {}, config: {}, now: NOW + 1 });
+      assert.equal(result.actions.some((a) => a.type === 'launch'), false);
+      for (const action of result.actions.filter((a) => a.type.startsWith('lease-'))) await perform(fx, action, {});
+      assert.equal((await listResourceClaims(p.env)).length, 1, 'same-poll missing telemetry must retain the confirmed claim');
+    }
     await tendLeases(fx, await readState(p.repo), { owner: { status: 'running' } });
     assert.equal(countActive(await listLeases(path.join(p.home, 'leases'))), 1);
     assert.equal((await listResourceClaims(p.env)).length, 1);
     await tendLeases(fx, await readState(p.repo), { owner: { status: 'completed', updatedAt: NOW - 1 } });
     assert.equal((await listResourceClaims(p.env)).length, 1);
-    await tendLeases(fx, await readState(p.repo), { owner: { status: 'completed', updatedAt: NOW } });
+    await tendLeases(fx, await readState(p.repo), { owner: { status: 'completed', updatedAt: NOW + 1 } });
     assert.equal((await listResourceClaims(p.env)).length, 0);
   });
 }

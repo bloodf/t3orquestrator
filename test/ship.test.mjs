@@ -8,6 +8,9 @@ import { createGit, defaultExec } from '../lib/git.mjs';
 import { commit, readState } from '../lib/ledger.mjs';
 import { readLines } from '../lib/store.mjs';
 import { staleBase, syncBase } from '../lib/commands/wait-sync.mjs';
+import { newController, saveController, stopController } from '../lib/controller.mjs';
+import { withLock } from '../lib/lock.mjs';
+import { projectLockPath, runnerLockPath } from '../lib/paths.mjs';
 import { mergeBase } from '../lib/integrate.mjs';
 import {
   makeProject, unitSpec, commitOn, sh,
@@ -523,4 +526,104 @@ test('creditIn: a tool name inside a person name is not credit', async () => {
   assert.equal(creditIn('Reviewed by the Octopus team'), null);
   assert.ok(creditIn('Co-authored-by: Devin <d@x.com>'));
   assert.ok(creditIn('Written by Claude Sonnet 5.5'));
+});
+
+
+for (const state of ['stopped', 'stale', 'missing caller']) {
+  test(`ship: ${state} controller cannot publish or record`, async (t) => {
+    const p = await shipProject(t, { shipMode: 'pr-squash' });
+    const c = newController('owner');
+    await saveController(p.repo, { ...c, desiredState: state === 'stopped' ? 'stopped' : 'running' });
+    const before = await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8');
+    const calls = [];
+    const gh = fakeGh({ remote: p.remote });
+    const r = await orq(['ship'], p, {
+      ghExec: gh.exec,
+      gitExec: (...args) => { calls.push(args); return defaultExec(...args); },
+    }, { env: { ...p.env, T3CODE_THREAD_ID: state === 'stale' ? 'old-owner' : state === 'stopped' ? 'owner' : undefined } });
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /controller fenced:/);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(gh.calls, []);
+    assert.equal(p.remoteSha('refs/heads/main'), p.baseSha);
+    assert.equal(sh(p.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/orq'), '');
+    assert.equal(await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8'), before);
+  });
+}
+
+test('ship: same-thread takeover after generation capture fences publication', async (t) => {
+  const p = await shipProject(t);
+  const c = newController('owner');
+  await saveController(p.repo, c);
+  const gh = fakeGh({ remote: p.remote });
+  let pending;
+  await withLock(projectLockPath(p.repo), async () => {
+    pending = orq(['ship'], p, { ghExec: gh.exec }, { env: { ...p.env, T3CODE_THREAD_ID: 'owner' } });
+    // The runner lock is acquired after ship captures authority and reads its inputs.
+    const deadline = Date.now() + 3000;
+    while (!(await fs.access(runnerLockPath(p.repo)).then(() => true, () => false))) {
+      assert.ok(Date.now() < deadline, 'ship reached its runner lock');
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await saveController(p.repo, { ...c, generation: c.generation + 1 });
+  });
+  const r = await pending;
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /stale controller ownership/);
+  assert.deepEqual(gh.calls, []);
+  assert.equal(p.remoteSha('refs/heads/main'), p.baseSha);
+  assert.equal(sh(p.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/orq'), '');
+  assert.equal((await readState(p.repo)).plan.shipped, undefined);
+});
+
+for (const change of ['stop', 'same-thread takeover', 'new-thread takeover']) {
+  test(`sync: ${change} during fetch prevents merge and ledger mutation`, async (t) => {
+    const p = await shipProject(t);
+    await otherShip(p, { 'other.txt': 'o\n' });
+    const c = newController('owner');
+    await saveController(p.repo, c);
+    const s = syncRun(p);
+    s.ctx.env = { ...p.env, T3CODE_THREAD_ID: 'owner' };
+    const exec = s.ctx.deps.gitExec;
+    const before = await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8');
+    s.ctx.deps.gitExec = async (...args) => {
+      const r = exec(...args); // fetch the real local bare remote
+      if (change === 'stop') await stopController(p.repo);
+      else await withLock(projectLockPath(p.repo), () => saveController(p.repo, {
+        ...c, generation: c.generation + 1, threadId: change === 'new-thread takeover' ? 'next-owner' : c.threadId,
+      }));
+      return r;
+    };
+    await assert.rejects(s.sync(), /controller fenced:/);
+    assert.equal(sh(p.repo, 'rev-parse', 'orq/p1/integration'), p.Y);
+    assert.deepEqual(s.calls.filter(Boolean), ['fetch']);
+    assert.equal(await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8'), before);
+    assert.deepEqual(s.run.notes, []);
+    await assert.rejects(fs.access(path.join(p.repo, '.orq', 'integration')), { code: 'ENOENT' });
+  });
+}
+
+
+test('ship: current controller publishes and records without nested locking', async (t) => {
+  const p = await shipProject(t);
+  await saveController(p.repo, newController('owner'));
+  const r = await orq(['ship'], p, { ghExec: fakeGh({ remote: p.remote }).exec }, {
+    env: { ...p.env, T3CODE_THREAD_ID: 'owner' },
+  });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(p.remoteSha('refs/heads/main'), p.X);
+  assert.equal((await readState(p.repo)).plan.shipped, p.X);
+});
+
+test('sync: stopped controller does not fetch or write sync metadata', async (t) => {
+  const p = await shipProject(t);
+  await otherShip(p, { 'other.txt': 'o\n' });
+  await saveController(p.repo, newController('owner'));
+  await stopController(p.repo);
+  const s = syncRun(p);
+  s.ctx.env = { ...p.env, T3CODE_THREAD_ID: 'owner' };
+  await assert.rejects(s.sync(), /desired state is stopped/);
+  assert.deepEqual(s.calls, []);
+  await assert.rejects(fs.access(path.join(p.repo, '.orq', 'sync.json')), { code: 'ENOENT' });
+  assert.equal(sh(p.repo, 'rev-parse', 'orq/p1/integration'), p.Y);
 });

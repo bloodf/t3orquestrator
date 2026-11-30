@@ -9,11 +9,13 @@ import { spawnSync } from 'node:child_process';
 import { createGit, defaultExec } from '../lib/git.mjs';
 import { perform, feedbackMessage } from '../lib/effects.mjs';
 import { awaitsFeedback } from '../lib/tick-util.mjs';
-import { ensurePlanStarted } from '../lib/launch.mjs';
+import { tick } from '../lib/tick.mjs';
+import { tendLeases } from '../lib/reconcile.mjs';
+import { ensurePlanStarted, withMachine } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
-  confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
+  cancelStartReservation, confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readLines } from '../lib/store.mjs';
@@ -172,7 +174,7 @@ test('launch: the project cap is re-checked under the machine lock too (only thi
   await writeLease(dir, { threadId: 'r1', project: s.p.repo, unit: 'review-1', instance: 'pb', model: 'm2', startedAt: 1, heartbeatAt: NOW, blocked: false, kind: 'review', review: 1 });
   assert.deepEqual(await s.act(launchA()), { skipped: 'cap reached' }); // the machine has a slot, the project has none
   assert.equal(s.t3.calls.length, 0);
-  await removeLease(dir, 'r1');
+  await removeLease(dir, 'r1', { terminal: { id: 'r1', status: 'completed', updatedAt: NOW } });
   await s.act(launchA());
   assert.equal(s.t3.calls.length, 1);
 });
@@ -190,7 +192,7 @@ test('launch: cap is re-checked under the machine lock (leases of other projects
   assert.equal(s.t3.calls.length, 1);
 });
 
-test('launch: a failed start is a provider failure and leaves no lease', async (t) => {
+test('launch: an uncertain start records failure but retains its slot for reconciliation', async (t) => {
   const s = await setup(t, [unitSpec('a')], { fail: true });
   const r = await s.act(launchA());
   assert.match(r.error, /provider down/);
@@ -198,7 +200,8 @@ test('launch: a failed start is a provider failure and leaves no lease', async (
   assert.equal(u.state, 'queued');
   assert.equal(u.providerFailures, 1);
   assert.deepEqual(u.failedKeys, ['pa::m2']);
-  assert.deepEqual(await leasesOf(s.p), []);
+  assert.equal((await leasesOf(s.p))[0].startPending, true);
+  assert.match(r.note, /START_OUTCOME_UNCERTAIN/);
   assert.equal((await registryOf(s.p)).models['pa::m2'].failures, 1);
 });
 
@@ -207,6 +210,7 @@ test('launch: a start refused for sign-in is a limit: the instance cools, the un
   await s.act(launchA());
   const u = unitOf(await readState(s.p.repo), 'a');
   assert.deepEqual([u.state, u.providerFailures, u.failedLaunch.limit.kind], ['queued', 0, 'auth']);
+  assert.equal((await leasesOf(s.p))[0].startPending, true);
   const reg = await registryOf(s.p);
   assert.deepEqual([reg.instances.pa.cooldownUntil, reg.models['pa::m2'].failures], [NOW + 30 * 60_000, 0]);
 });
@@ -442,7 +446,7 @@ async function awaitingFeedback(s) {
   await s.act(launchA());
   await append(s, { type: 'thread-ended', unit: 'a', status: 'completed' }, { type: 'gate-started', unit: 'a', attempt: 1, headSha: s.p.baseSha, pid: 1 },
     { type: 'gated', unit: 'a', attempt: 1, verdict: 'fail', failures: ['x'], flags: [], headSha: s.p.baseSha });
-  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th1' });
+  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th1', terminal: { id: 'th1', status: 'completed', updatedAt: NOW } });
 }
 
 test('send-feedback: sends first, then records feedback-sent and leases the thread through a reservation', async (t) => {
@@ -455,6 +459,36 @@ test('send-feedback: sends first, then records feedback-sent and leases the thre
   assert.deepEqual((await leasesOf(s.p)).map((l) => [l.threadId, !!l.reservation]), [['th1', false]]);
   assert.deepEqual(await s.act(feedback()), { skipped: 'no longer awaiting feedback' });
   assert.equal(s.t3.calls.length, 2);
+});
+
+test('feedback followed by drop keeps its new run clock against a previous terminal observation', async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await awaitingFeedback(s);
+  const fx = { ...s.fx, now: () => NOW + 10, t3: { ...s.t3, sendThread: async () => {
+    await fs.appendFile(path.join(s.p.repo, '.orq/ledger.jsonl'), `${JSON.stringify({ type: 'dropped', unit: 'a', at: NOW + 10 })}\n`);
+    return { threadId: 'th1', status: 'queued' };
+  } } };
+  await perform(fx, feedback(), s.run);
+  const [held] = await leasesOf(s.p);
+  assert.equal(held.abandoned, true);
+  assert.equal(held.runStartedAt, NOW + 10);
+  await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW } });
+  assert.equal((await leasesOf(s.p)).length, 1);
+  await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW + 11 } });
+  assert.deepEqual(await leasesOf(s.p), []);
+});
+
+test('missing-thread tick actions retain the running lease when applied in the same poll', async (t) => {
+  const s = await setup(t, [unitSpec('a')], { cap: 1 });
+  await s.act(launchA());
+  const result = tick({ plan: s.run.plan, state: await readState(s.p.repo), threads: {}, registry: await registryOf(s.p),
+    rules: JSON.parse(await fs.readFile(new URL('../playbook/routing.json', import.meta.url))),
+    leases: await leasesOf(s.p), cap: 1, gates: {}, config: {}, now: NOW + 100 });
+  assert.equal(result.actions.some((a) => a.type === 'launch'), false);
+  for (const action of result.actions) await s.act(action);
+  const [held] = await leasesOf(s.p);
+  assert.equal(held.threadId, 'th1');
+  assert.equal(held.abandoned, true);
 });
 
 test('send-feedback: a worktree still linked to the main pnpm node_modules gets a real install before the worker goes on', async (t) => {
@@ -538,15 +572,21 @@ test('send-feedback: a full machine defers the send', async (t) => {
   assert.equal(unitOf(await readState(s.p.repo), 'a').state, 'queued');
 });
 
-test('send-feedback: a failed send is a provider failure; after a drop it records nothing', async (t) => {
+test('send-feedback: an uncertain send retains its slot; after a drop it records nothing', async (t) => {
   const f = await setup(t, [unitSpec('a')]);
   await awaitingFeedback(f);
   const broken = { ...f.fx, t3: fakeT3(f.p.repo, { fail: true }) };
   const r = await perform(broken, feedback(['x']), f.run);
   assert.match(r.error, /gone/);
   const u = unitOf(await readState(f.p.repo), 'a');
-  assert.deepEqual([u.state, u.providerFailures, u.threadId, u.attempt], ['queued', 1, null, 2]);
-  assert.deepEqual(await leasesOf(f.p), []);
+  assert.deepEqual([u.state, u.providerFailures, u.threadId, u.attempt], ['failed', 0, 'th1', 2]);
+  assert.match(u.reason, /START_OUTCOME_UNCERTAIN/);
+  const [intent] = await leasesOf(f.p);
+  assert.equal(intent.startPending, true);
+  assert.equal(intent.blocked, false);
+  assert.match(intent.blockedReason, /START_OUTCOME_UNCERTAIN/);
+  await perform(broken, feedback(['x']), f.run);
+  assert.equal(broken.t3.calls.filter(([method]) => method === 'send').length, 1);
 
   const d = await setup(t, [unitSpec('a')]);
   await awaitingFeedback(d);
@@ -568,7 +608,7 @@ test('lease and registry actions', async (t) => {
   assert.equal((await leasesOf(s.p))[0].blocked, true);
   await s.act({ type: 'lease-unblock', unit: 'a', threadId: 'th9' });
   assert.equal((await leasesOf(s.p))[0].blocked, false);
-  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th9' });
+  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th9', terminal: { id: 'th9', status: 'completed', updatedAt: NOW } });
   assert.deepEqual(await leasesOf(s.p), []);
   await s.act({ type: 'record-failure', unit: 'a', key: 'pa::m2', job: 'implement', kind: 'unknown' });
   assert.equal((await registryOf(s.p)).models['pa::m2'].failures, 1);
@@ -1333,6 +1373,9 @@ test('continue: through a failed start, the next launch still continues from the
   world.startFails = 1; // l2 never starts: its branch never exists
   await s.act(launchA('a', otherModel));
   assert.equal(unitOf(await readState(s.p.repo), 'a').state, 'queued');
+  const [pending] = (await leasesOf(s.p)).filter((l) => l.startPending);
+  // This injected T3 fixture threw before creating anything. Model the explicit host reconciliation.
+  await withMachine(s.fx, () => cancelStartReservation(path.join(s.p.home, 'leases'), pending.threadId, { neverStarted: true }));
   const r = await s.act(launchA('a', { key: 'pa::m3', model: 'm3', tier: 3 }));
   const o = s.t3.calls.filter((c) => c[0] === 'start').at(-1)[1];
   assert.match(o.branch, /\/a-a1-l3$/);

@@ -77,7 +77,7 @@ test('status: a standing goal is one goal: line after the plan: line, no next:',
 
 test('status: a project cap is shown with this project\'s leases, and named when it is the limit in force', async (t) => {
   const p = await project(t);
-  await removeLease(path.join(p.home, 'leases'), 'old');
+  await removeLease(path.join(p.home, 'leases'), 'old', { terminal: { id: 'old', status: 'completed', updatedAt: NOW } });
   const file = path.join(p.repo, '.orq', 'config.json');
   await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), cap: 1 }));
   const r = await orq(['status'], p);
@@ -162,7 +162,7 @@ test('status: flags, tiers and the authors line once units are integrated', asyn
 test('route --job review fills the author from the project ledger; flags win; no ledger keeps the error', async (t) => {
   const p = await project(t);
   // This fixture's old thread is confirmed stopped; heartbeat age alone no longer frees it.
-  await removeLease(path.join(p.home, 'leases'), 'old');
+  await removeLease(path.join(p.home, 'leases'), 'old', { terminal: { id: 'old', status: 'completed', updatedAt: NOW } });
   await append(p, { type: 'thread-ended', unit: 'a', status: 'completed' }, { type: 'gate-started', unit: 'a', attempt: 1, headSha: B, pid: 1 },
     { type: 'gated', unit: 'a', attempt: 1, verdict: 'pass', failures: [], flags: [], headSha: B }, { type: 'integrated', unit: 'a', sha: B, head: C });
   const r = await orq(['route', '--job', 'review'], p);

@@ -58,6 +58,8 @@ function simulator(p, scripts) {
     return ok({ threadId: t.id, projectId: 'p', runId: 'r' });
   };
   sim.sleep = async (ms) => {
+    // A detached child cannot enter admission until its parent's machine lock is released.
+    for (const gate of (sim.pendingGates ?? []).splice(0)) await gate();
     sim.polls.push(countActive(await listLeases(path.join(p.home, 'leases'))));
     sim.now += ms;
     for (const t of sim.threads.values()) {
@@ -93,6 +95,15 @@ function simulator(p, scripts) {
   return sim;
 }
 
+function queueGate(sim, { cwd, env, args }) {
+  (sim.pendingGates ??= []).push(async () => {
+    const errors = [];
+    const code = await run(['gate-run', ...args], { stdout: quiet, stderr: { write: (s) => errors.push(s) }, env, cwd });
+    assert.equal(code, 0, errors.join(''));
+  });
+  return process.pid;
+}
+
 async function orq(args, p, sim, extra = {}) {
   const out = [];
   const err = [];
@@ -102,12 +113,9 @@ async function orq(args, p, sim, extra = {}) {
     deps: {
       exec: sim.exec,
       readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }),
-      isAlive: () => false,
+      isAlive: (pid) => pid === process.pid && (sim.pendingGates?.length ?? 0) > 0,
       // run the gate in-process; the detached path is covered in effects.test.mjs
-      spawnGate: async ({ cwd, env, args: a }) => {
-        await run(['gate-run', ...a], { stdout: quiet, stderr: quiet, env, cwd });
-        return 999999;
-      },
+      spawnGate: async (o) => queueGate(sim, o),
       ...extra,
     },
   };
@@ -266,7 +274,9 @@ test('wait: a unit dropped while its launch is in flight leaves a note, not a cr
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, `done: 0 units integrated at ${p.baseSha.slice(0, 12)}; final checks none\n`
     + 'note: unit a was dropped while launching; thread th1 left running — interrupt it\n');
-  assert.deepEqual(await listLeases(path.join(p.home, 'leases')), []);
+  const [orphan] = await listLeases(path.join(p.home, 'leases'));
+  assert.equal(orphan.threadId, 'th1');
+  assert.equal(orphan.abandoned, true);
 });
 
 test('wait: feedback deferred by a full machine times out instead of idling, then is sent when a slot frees', async (t) => {
@@ -1146,8 +1156,7 @@ test('wait: disk hold prevents new unit and final gates at their actual start bo
     spawnClean: () => {},
     spawnGate: async ({ cwd, env, args }) => {
       starts.push(args);
-      await run(['gate-run', ...args], { stdout: quiet, stderr: quiet, env, cwd });
-      return 999999;
+      return queueGate(sim, { cwd, env, args });
     },
   };
   const unitHeld = await orq(['wait', '--max-seconds', '40'], p, sim, deps);

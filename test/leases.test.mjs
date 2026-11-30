@@ -21,8 +21,8 @@ test('write, has, list, remove', async () => {
   assert.equal(await hasLease(dir, 'mcp:t1'), true);
   const all = await listLeases(dir);
   assert.deepEqual(all.map((l) => l.threadId).sort(), ['mcp:t1', 't2']);
-  await removeLease(dir, 'mcp:t1');
-  await removeLease(dir, 'mcp:t1');
+  await removeLease(dir, 'mcp:t1', { terminal: { id: 'mcp:t1', status: 'completed', updatedAt: 5 } });
+  await removeLease(dir, 'mcp:t1', { terminal: { id: 'mcp:t1', status: 'completed', updatedAt: 5 } });
   assert.deepEqual((await listLeases(dir)).map((l) => l.threadId), ['t2']);
 });
 
@@ -31,6 +31,21 @@ test('writeLease validates fields', async () => {
   await assert.rejects(writeLease(dir, { ...lease('t'), unit: '' }), /lease.unit/);
   await assert.rejects(writeLease(dir, { ...lease('t'), startedAt: 'x' }), /lease.startedAt/);
   await assert.rejects(writeLease(dir, { ...lease('../x') }), /threadId/);
+});
+
+test('removal requires a matching fresh terminal observation and retains unknown owners', async (t) => {
+  const dir = await tmp();
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await writeLease(dir, { ...lease('live'), runStartedAt: 10 });
+  for (const terminal of [undefined, { id: 'live', status: 'missing', updatedAt: 11 },
+    { id: 'other', status: 'completed', updatedAt: 11 }, { id: 'live', status: 'completed', updatedAt: 9 },
+    { id: 'live', status: 'completed' }]) {
+    assert.equal(await removeLease(dir, 'live', { terminal }), false);
+    assert.equal((await listLeases(dir))[0].abandoned, true);
+    assert.equal(countActive(await listLeases(dir)), 1);
+  }
+  assert.equal(await removeLease(dir, 'live', { terminal: { id: 'live', status: 'completed', updatedAt: 10 } }), true);
+  assert.deepEqual(await listLeases(dir), []);
 });
 
 test('corrupt lease file throws naming it', async () => {

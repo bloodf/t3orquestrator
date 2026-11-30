@@ -23,7 +23,7 @@ function fakeT3(world) {
     }
     return ok({
       thread: {
-        threadId: args[2], projectId: 'pr', status: world.statusOf?.[args[2]] ?? world.status, itemCount: 2, updatedAt: '2026-11-12T10:00:00.000Z',
+        threadId: args[2], projectId: 'pr', status: world.statusOf?.[args[2]] ?? world.status, itemCount: 2, updatedAt: new Date(world.updatedAt ?? NOW).toISOString(),
         providerInstanceId: 'pa', model: 'm2', pendingRequestCount: 0,
       },
       messages: [{ role: 'user', runId: 'r', text: 'order' }, { role: 'assistant', runId: 'r', text: world.text }],
@@ -129,13 +129,16 @@ test('start: the order file must be under .orq/, present and short', async (t) =
   assert.equal(long.calls.length, 0);
 });
 
-test('start: a failed start records the failure and no review', async (t) => {
+test('start: an uncertain start retains the reservation and blocks a duplicate review', async (t) => {
   const p = await integratedProject(t);
   const r = await orq(['review', 'start'], p, { startFail: true });
   assert.equal(r.code, 4);
-  assert.match(r.err, /^orq: review: start failed on pa::m2; run it again for the next candidate\n$/);
+  assert.match(r.err, /START_OUTCOME_UNCERTAIN.*reconcile the pending start/);
   await assert.rejects(fs.stat(path.join(p.repo, '.orq/reviews.json')));
-  assert.deepEqual(await listLeases(path.join(p.home, 'leases')), []);
+  assert.equal((await listLeases(path.join(p.home, 'leases')))[0].startPending, true);
+  const duplicate = await orq(['review', 'start'], p);
+  assert.match(duplicate.err, /START_OUTCOME_UNCERTAIN/);
+  assert.equal(duplicate.calls.filter((c) => c.args[1] === 'start').length, 0);
   const m = (await registry(p)).models['pa::m2'];
   assert.equal(m.failures, 1);
   assert.equal(m.cooldownUntil, NOW + 10 * 60_000);
@@ -292,14 +295,15 @@ test('show: a review stopped by a usage limit, failed or as its only reply, is r
     assert.equal(r.out, `review 1: failed on ${one.key}; replaced by review 2 on ${two.key} (thread rv2)\n`, status);
     const m = (await registry(p)).models[one.key];
     // counted from when the provider wrote it (the thread's last update), not from when orq read it
-    assert.deepEqual([m.cooldownUntil, m.failures], [Date.parse('2026-11-12T10:00:00.000Z') + (5 * 24 + 4) * 3600_000, 0], status);
+    assert.deepEqual([m.cooldownUntil, m.failures], [NOW + (5 * 24 + 4) * 3600_000, 0], status);
   }
 });
 
 test('review fix 5: a review that fails to start because its provider is signed out cools the instance, not a failure strike', async (t) => {
   const p = await integratedProject(t);
   const r = await orq(['review', 'start'], p, { startFail: true, startStderr: 'Not logged in · Please run /login' });
-  const key = /start failed on (\S+);/.exec(r.err)[1];
+  assert.match(r.err, /START_OUTCOME_UNCERTAIN/);
+  const key = 'pa::m2';
   const reg = await registry(p);
   const m = reg.models[key];
   assert.deepEqual([reg.instances[m.instance].cooldownUntil, m.failures], [NOW + 30 * 60_000, 0]);
