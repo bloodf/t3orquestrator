@@ -59,9 +59,8 @@ test('cleanup keeps a worktree whose submodule has changes; a rename in the work
   sh(withSub, 'add', 'sub'); // a gitlink: the commit inside lives nowhere else
   const renamed = worktreeOn(p, 'b1', 'orq/p/b-a1');
   await fs.rename(path.join(renamed, 'shared.txt'), path.join(renamed, 'moved.txt'));
-  sh(renamed, 'add', '-N', 'moved.txt');
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a'), launch('b', 'orq/p/b-a1'), ...merged('b')]);
-  const r = await cleanAll(fxOf(p));
+  const r = await cleanAll(fxOf(p), { force: true });
   assert.deepEqual(r.kept.map((k) => [k.path, /submodule/.test(k.why)]), [[withSub, true]]);
   assert.deepEqual(r.removed.map((w) => w.path), [renamed]);
   const check = path.join(p.root, 'check');
@@ -123,7 +122,7 @@ const patches = async (dir, n, ageMs, prefix) => {
 };
 const DAY = 86_400_000;
 
-test('salvage: never a patch under 7 days old; past 7 days at most 100; none past 30 days; a broken archive is skipped with a note', async (t) => {
+test('salvage keeps every recovery patch regardless of age or count; a broken archive is skipped with a note', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   const dir = orqDir(p, 'salvage');
   await fs.mkdir(dir);
@@ -137,18 +136,17 @@ test('salvage: never a patch under 7 days old; past 7 days at most 100; none pas
   assert.deepEqual(r.notes, ['note: skipped archive bad: its files cannot be read']);
   const left = await fs.readdir(dir);
   assert.equal(left.filter((f) => f.startsWith('fresh')).length, 110);
-  assert.equal(left.filter((f) => f.startsWith('week')).length, 0); // beyond the 100 newest and over 7 days old
-  assert.equal(left.includes('month-0.patch'), false);
+  assert.equal(left.filter((f) => f.startsWith('week')).length, 95);
+  assert.equal(left.includes('month-0.patch'), true);
   await fs.rm(dir, { recursive: true });
   await fs.mkdir(dir);
   await patches(dir, 5, 0, 'fresh');
   await patches(dir, 100, 8 * DAY, 'week');
   await cleanAll(fxOf(p));
   const kept = await fs.readdir(dir);
-  assert.equal(kept.length, 100);
+  assert.equal(kept.length, 105);
   assert.equal(kept.filter((f) => f.startsWith('fresh')).length, 5);
-  const s = await orq(p, ['status']);
-  assert.match(s.out, /\nworktrees: 0 on orq branches; 100 salvage patches in \.orq\/salvage\/ \(kept 30 days; past 7 days, at most 100\)\n/);
+
 });
 
 test('decisions asked before a plan started match only by the branch recorded with them', async (t) => {

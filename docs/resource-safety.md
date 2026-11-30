@@ -1,0 +1,51 @@
+# Resource safety and project restart
+
+These controls apply to every project type. They do not resume stopped products, qualify a deployment, or promise that resource exhaustion is impossible.
+
+## Preserve source before reclaiming storage
+
+Unattended worktree cleanup does not force removal of dirty work. Explicit salvage refuses files it cannot recover exactly, staged changes, unresolved indexes and ignored content. Ignore rules do not prove that a file is disposable. Recovery patches do not expire automatically.
+
+Generated installs, builds and test data therefore need explicit ownership and verified dead readers before a separate cleanup action can remove them. Do not force prune retained worktrees to obtain space. Package stores and build outputs are separate storage classes. pnpm still installs from its store; compatible gate dependency clones remain private. A failed clone removes its own partial destination.
+
+## Hold new allocation when capacity is unknown
+
+Required storage readings fail closed. Storage and pressure holds stop new unit and final gates. Existing gates can drain. Hysteresis releases strictly above its stated boundary. One machine lock serializes low-disk maintenance starts. Docker pruning is off unless `MAINT_DOCKER=1` is explicitly supplied.
+
+Machine `resourceBudget` is opt-in and does not raise existing caps. It accepts `enabled`, a `capacity` pool with positive integer `cpu`, `ramBytes` and `pids`, and `profiles` for `worker`, `review`, `decision` and `gate`. Each qualified profile needs an evidence reference, compute requirements and absolute storage destinations with reserved `bytes` and `inodes`.
+
+Qualification is a claim backed by operator evidence, not a boolean that proves a benchmark occurred. Do not mark profiles qualified before their measurements and capability checks pass.
+
+Claims are durable in `resource-claims.json` under the ORQ machine home. Allocation checks and writes occur under the machine lock. Claims account for future storage growth per volume. Attributed current materialization may retire only the matching outstanding promise. Filesystem free-space changes do not establish attribution. Unknown capacity and missing profiles return `RESOURCE_BUDGET_PENDING`; insufficient capacity returns `RESOURCE_BUDGET_REFUSED`.
+
+The default native adapter has no qualified PID headroom and therefore refuses opt-in allocation. A trusted capacity adapter is required. Current claims are cooperative accounting, not cgroup, memory, PID or I/O enforcement. Automatic T3 worktree sampling and portable OS enforcement remain unqualified. Do not enable product work on the strength of these unit tests alone.
+
+An ambiguous launch keeps its resource claim. Confirmed claims do not expire automatically. Releasing a claim requires its matching terminal owner. Thread heartbeat age and a gate's age do not prove termination. A dropped thread retains an abandoned lease while it may still run. Archiving refuses active decisions and preserves unknown thread leases.
+
+## Stop dispatch before draining processes
+
+`orq stop --json` writes a persistent stopped controller generation before reporting outstanding leases and claims. It fences cooperative launch, gate, feedback, watchdog and inbox boundaries. It does not cancel T3 threads, kill processes, erase files, or certify a completed drain. Its response explicitly says `terminationVerified: false`.
+
+Confirm host thread and process termination separately before releasing uncertain claims or deleting owned output. A repeated stop preserves the generation and source. Resume or ownership takeover must be explicit through `orq sync` flags. Never resume product work merely because a tooling suite passes.
+
+Controller authority is local to a shared checkout. Separate copies on different machines are not a distributed consensus system. Duplicate local watchdog aliases refuse action. An uncertain watchdog start retains its durable intent and blocks replacement until its outcome is reconciled. Cross-host send-then-drop is not a supported transfer protocol. Leave work queued when exclusive ownership cannot be proved.
+
+## Keep validation useful and bounded
+
+Workers run focused evidence. Unit gates independently check immutable committed bytes. Full checks qualify an integration candidate. A passing diagnostic rerun does not prove flakiness, and an older failure does not authorize removing required coverage.
+
+Output tails, attempt logs and baseline comparisons have byte limits. Baseline parsing also bounds line length, distinct diagnostics and reading time. Incomplete comparisons cannot excuse a failure. Reporting has a collector-observed deadline, and incomplete failure evidence is retained within its budget.
+
+Structured deduplication of overlapping checks, complete artifact input identities and ecosystem-specific validation profiles still need qualification. Do not infer equivalent checks from similar shell commands. Do not reuse an old whole-head verdict for a changed candidate.
+
+## Conditions before product restart
+
+Keep products stopped until all applicable conditions have evidence:
+
+1. Independent source review and the complete offline framework suite pass for the exact tooling commit.
+2. Recovery tests preserve large untracked source, staged content, unpublished commits and dirty worktrees.
+3. A controlled host pilot measures cold and warm installs, builds, tests and cleanup. It accounts for actual allocated bytes and inodes without double-counting hard links or copy-on-write extents.
+4. Required host resource telemetry and enforcement are available and qualified. Claims prevent overgrant and leave recovery headroom.
+5. Stop, controller crash, reporting failure and interrupted install drills leave no unaccounted process or disposable path.
+6. Any cross-host workflow has acknowledged exclusive ownership. One controller integrates and publishes.
+7. Each product's package manager, runtime, required checks and deployment boundaries have an explicit profile. No product work or deployment restarts implicitly.

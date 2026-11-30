@@ -588,3 +588,12 @@ test('a root with a backslash in its name keeps every exclusion: a backslash-t n
     assert.equal(fs.existsSync(path.join(root, 'scratch', 'f')), false, `${script} still cleans`);
   }
 });
+
+test('simultaneous low-disk polls start exactly one maintenance executor', async (t) => {
+  const dir = tmp(t);
+  const ctx = { env: { T3ORQ_HOME: dir }, now: () => NOW };
+  let starts = 0;
+  const results = await Promise.all(Array.from({ length: 8 }, () => startCleanup(ctx, { spawnClean: () => { starts += 1; } })));
+  assert.equal(starts, 1);
+  assert.equal(results.filter(Boolean).length, 1);
+});

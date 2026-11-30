@@ -13,7 +13,7 @@ import {
   NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn, hasBranch, listed,
 } from './support/cleanup.mjs';
 
-test('cleanup: a worktree dirty only with ignored build files goes without a patch; links are removed, never their target', async (t) => {
+test('cleanup keeps ignored content whose disposability is unproven, including links and their targets', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '/node_modules\ndist/\n');
   const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
@@ -24,10 +24,13 @@ test('cleanup: a worktree dirty only with ignored build files goes without a pat
   await fs.writeFile(path.join(shared, 'dep.js'), 'dep');
   await fs.symlink(shared, path.join(dir, 'node_modules'));
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
-  const r = await cleanAll(fxOf(p));
-  assert.deepEqual(r.removed.map((w) => [w.path, w.patch]), [[dir, null]]);
-  assert.ok(r.freed >= 50_000, `freed ${r.freed}`);
-  assert.equal(await exists(dir), false);
+  for (const force of [false, true]) {
+    const r = await cleanAll(fxOf(p), { force });
+    assert.deepEqual(r.removed, []);
+    assert.match(r.kept[0].why, /ignored content .*disposability is unproven/);
+    assert.equal(await fs.readFile(path.join(dir, 'dist', 'out.js'), 'utf8'), 'x'.repeat(50_000));
+    assert.equal(await fs.readlink(path.join(dir, 'node_modules')), shared);
+  }
   assert.equal(await exists(orqDir(p, 'salvage')), false);
   assert.equal(await fs.readFile(path.join(shared, 'dep.js'), 'utf8'), 'dep');
   assert.ok(hasBranch(p, 'orq/p/a-a1'));
@@ -39,9 +42,8 @@ test('cleanup: uncommitted tracked changes and untracked source are saved as a p
   await fs.writeFile(path.join(dir, 'shared.txt'), 'changed\n');
   await fs.mkdir(path.join(dir, 'src'));
   await fs.writeFile(path.join(dir, 'src', 'new.ts'), 'export const x = 1;\n');
-  await fs.writeFile(path.join(dir, 'huge.bin'), Buffer.alloc(300 * 1024, 1)); // over the per-file cap: named, not saved
   await ledger(p, [launch('c', 'orq/p/c-a1'), ...merged('c')]);
-  const r = await cleanAll(fxOf(p));
+  const r = await cleanAll(fxOf(p), { force: true });
   assert.equal(r.removed.length, 1);
   const { patch } = r.removed[0];
   assert.equal(patch, path.join('.orq', 'salvage', `c-a1-${NOW}.patch`));
@@ -49,7 +51,6 @@ test('cleanup: uncommitted tracked changes and untracked source are saved as a p
   assert.ok(hasBranch(p, 'orq/p/c-a1'));
   const text = await fs.readFile(path.join(p.repo, patch), 'utf8');
   assert.match(text, /^# orq salvage of orq\/p\/c-a1/);
-  assert.match(text, /not saved .*huge\.bin/);
   const check = path.join(p.root, 'check');
   sh(p.repo, 'worktree', 'add', '-q', check, 'orq/p/c-a1');
   sh(check, 'apply', path.join(p.repo, patch));
@@ -90,7 +91,7 @@ test('cleanup removes worktrees of archived plans, finished reviews and decision
   await ledger(p, []);
   await fs.writeFile(orqDir(p, 'reviews.json'), JSON.stringify({ reviews: [{ n: 1, threadId: 'r1', status: 'done' }, { n: 2, threadId: 'r2', status: 'running' }] }));
   await fs.writeFile(orqDir(p, 'asks.json'), JSON.stringify({ asks: [{ n: 1, threadId: 'k1', status: 'answered', branch: 'orq/ask-1-abc' }, { n: 2, threadId: null, status: 'starting' }] }));
-  const r = await cleanAll(fxOf(p));
+  const r = await cleanAll(fxOf(p), { force: true });
   assert.deepEqual(r.removed.map((w) => w.path).sort(), [archived, reviewDone, askDone].sort());
   assert.equal(r.removed.find((w) => w.path === archived).patch, path.join('.orq', 'salvage', `x-a1-${NOW}.patch`));
   for (const d of [reviewRunning, askRunning, earlier]) assert.equal(await exists(d), true, d);
@@ -116,7 +117,7 @@ test('cleanup: changes over the salvage cap keep the worktree; a missing worktre
   const missing = worktreeOn(p, 'b1', 'orq/p/b-a1');
   await fs.rm(missing, { recursive: true });
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a'), launch('b', 'orq/p/b-a1'), ...merged('b')]);
-  const r = await cleanAll(fxOf(p));
+  const r = await cleanAll(fxOf(p), { force: true });
   assert.deepEqual(r.removed, []);
   assert.deepEqual(r.kept.map((k) => k.path), [big]);
   assert.match(r.kept[0].why, /over the .* salvage cap/);
@@ -191,7 +192,7 @@ test('orq status counts the orq worktrees and the salvage patches; config set cl
   await fs.writeFile(orqDir(p, 'salvage', 'a-a1-1.patch'), '# x\n');
   const s = await orq(p, ['status'], { readMachine: () => ({ cores: 8, availableMemBytes: 16 * 1024 ** 3, load1: 0 }) });
   assert.equal(s.code, 0, s.err);
-  assert.match(s.out, /\nworktrees: 1 on orq branches; 1 salvage patch in \.orq\/salvage\/ \(kept 30 days; past 7 days, at most 100\)\n/);
+  assert.match(s.out, /\nworktrees: 1 on orq branches; 1 salvage patch in \.orq\/salvage\//);
   assert.equal((await orq(p, ['config', 'set', 'cleanup', 'false'])).out, 'cleanup = false\n');
   assert.equal(JSON.parse(await fs.readFile(orqDir(p, 'config.json'), 'utf8')).cleanup, false);
   assert.notEqual((await orq(p, ['config', 'set', 'cleanup', 'maybe'])).code, 0);
@@ -202,13 +203,12 @@ test('cleanup review fixes: patch applies under diff.noprefix; a nested reposito
   sh(p.repo, 'config', 'diff.noprefix', 'true');
   const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
   await fs.writeFile(path.join(dir, 'shared.txt'), 'changed\n');
-  await fs.writeFile(path.join(dir, 'big.log'), Buffer.alloc(300 * 1024, 1));
   const nested = worktreeOn(p, 'b1', 'orq/p/b-a1');
   sh(nested, 'init', '-q', 'inner');
   const foreign = worktreeOn(p, 'z1', 'orq/zz/z-a1'); // no plan knows it, but T3 shows a thread at work there
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a'), launch('b', 'orq/p/b-a1'), ...merged('b')]);
-  const r = await cleanAll(fxOf(p), { threads: [{ id: 'tz', status: 'running', branch: 'orq/zz/z-a1', worktreePath: foreign }] });
-  assert.deepEqual(r.removed.map((w) => [w.path, w.skipped]), [[dir, 1]]);
+  const r = await cleanAll(fxOf(p), { force: true, threads: [{ id: 'tz', status: 'running', branch: 'orq/zz/z-a1', worktreePath: foreign }] });
+  assert.deepEqual(r.removed.map((w) => [w.path, w.skipped]), [[dir, 0]]);
   assert.deepEqual(r.kept.map((k) => k.path), [nested]);
   assert.match(r.kept[0].why, /nested repository/);
   assert.equal(await exists(foreign), true);

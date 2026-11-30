@@ -172,3 +172,54 @@ test('excuse: a unit gate scoped to its changed files fails a subset of the base
   const over = scoped.replace(' 1 fail', ' 4 fail');
   assert.equal(excuse(failed(), unitLog(over), withLog()).verdict, 'fail');
 });
+
+test('baseline scan rejects a megabyte path without normalizing or excusing a partial line', { timeout: 2000 }, () => {
+  const long = '/work/' + 'x'.repeat(1024 * 1024) + ': error TS1234: new failure';
+  const s = baseline.scan(`(fail) known\n${long}`);
+  assert.equal(s.incomplete, true);
+  const log = unitLog(`(fail) known\n${long}`);
+  assert.equal(excuse(failed(), log, withLog('(fail) known')).verdict, 'fail');
+  const kept = baselineOf(log);
+  assert.equal(kept.incomplete, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(kept)) < 128 * 1024);
+});
+
+test('baseline path normalization handles long nongate tokens and distinct gate checkouts', { timeout: 2000 }, () => {
+  const prefix = '/work/' + 'x'.repeat(7000);
+  assert.deepEqual([...baseline.scan(`${prefix}: error TS1234: broken`).errors], [`${prefix}: error TS1234: broken`]);
+  assert.deepEqual([...baseline.scan('error at (/repo/.orq/gate/unit-a/src/x.ts:2:3)').errors], ['error at <gate>/src/x.ts:2:3)']);
+  const base = withLog('(fail) known\nerror at /repo/.orq/gate/integration/src/x.ts:2:3');
+  assert.equal(excuse(failed(), unitLog('(fail) known\nerror at /repo/.orq/gate/unit-a/src/x.ts:2:3'), base).verdict, 'pass');
+});
+
+test('baseline distinct entries and serialized diagnostics are bounded and incomplete comparisons fail closed', () => {
+  const lines = Array.from({ length: 5000 }, (_, i) => `(fail) unique-${i}`).join('\n');
+  const s = baseline.scan(lines);
+  assert.equal(s.incomplete, true);
+  assert.ok(s.failures.size <= 1000);
+  assert.ok(s.errors.size <= 1000);
+  const kept = baselineOf(`== checks\n${lines}`);
+  assert.equal(kept.incomplete, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(kept)) <= 128 * 1024);
+  assert.equal(excuse(failed(), unitLog(lines), withLog(lines)).verdict, 'fail');
+  assert.equal(excuse(failed(), unitLog('(fail) unique-0'), { sha: BASE, result: baseResult('', { baseline: kept }), log: null }).verdict, 'fail');
+  const duplicate = { failures: Array(100000).fill('(fail) x'), errors: [], count: null };
+  assert.equal(excuse(failed(), unitLog('(fail) x'), { sha: BASE, result: baseResult('', { baseline: duplicate }), log: null }).verdict, 'fail');
+});
+
+test('baseline input byte limit fails closed even when every line is short', () => {
+  const log = `== checks\n(fail) known\n${'ok\n'.repeat(1500000)}(fail) new`;
+  const kept = baselineOf(log);
+  assert.equal(kept.incomplete, true);
+  assert.equal(excuse(failed(), log, withLog('(fail) known')).verdict, 'fail');
+});
+
+test('an incomplete base log or oversized legacy tail cannot excuse a unit failure', () => {
+  const log = '(fail) known';
+  const base = withLog(log);
+  base.result.logIncomplete = true;
+  assert.equal(excuse(failed(), unitLog(log), base).verdict, 'fail');
+  delete base.result.logIncomplete;
+  base.result.steps[0].tail = 'x'.repeat(1024 * 1024) + '\n' + log;
+  assert.equal(excuse(failed(), unitLog(log), base).verdict, 'fail');
+});

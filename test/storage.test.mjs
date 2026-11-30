@@ -23,7 +23,7 @@ function fakeFs(table) {
   };
 }
 
-test('readStorage: free bytes and inodes once per filesystem; a missing root or one with no inode table is handled', () => {
+test('readStorage: free bytes and inodes once per filesystem; a required missing root fails closed and no inode table is supported', () => {
   const table = {
     '/h/.t3orq': disk(1, 40, 50), '/h/.t3/worktrees': disk(1, 40, 50), '/tmp': disk(2, 50, 3), '/btrfs': disk(3, 20, 0, 0),
   };
@@ -36,6 +36,7 @@ test('readStorage: free bytes and inodes once per filesystem; a missing root or 
       path: '/tmp', freeBytes: 500 * 4096, bytesPct: 50, freeInodes: 30, inodesPct: 3,
     },
     { path: '/btrfs', freeBytes: 200 * 4096, bytesPct: 20 },
+    { path: '/gone', error: 'ENOENT' },
   ]);
   assert.deepEqual(storageSummary(list), { bytesPct: 20, inodesPct: 3 });
   assert.deepEqual(storageSummary([]), {});
@@ -49,11 +50,12 @@ test('readStorage reads a real directory', async () => {
 
 test('storageRoots: orq home, T3 worktrees, temp dir, pnpm and bun stores, and configured extras', () => {
   const env = { T3ORQ_HOME: '/h/orq', TMPDIR: '/h/.cache/agent-tmp' };
-  assert.deepEqual(storageRoots(env, { storageRoots: ['/srv/work'] }, { home: '/h', platform: 'linux', tmpdir: '/tmp' }), [
-    '/h/orq', '/h/.t3/worktrees', '/h/.cache/agent-tmp', '/h/.local/share/pnpm/store', '/h/.bun/install/cache', '/srv/work',
+  assert.deepEqual(storageRoots(env, { storageRoots: ['/srv/work'] }, { home: '/h', platform: 'linux', tmpdir: '/tmp', cwd: '/checkout' }), [
+    '/h/orq', '/checkout', '/h/.t3', { path: '/h/.t3/worktrees', optional: true }, '/h/.cache/agent-tmp',
+    { path: '/h/.local/share/pnpm/store', optional: true }, { path: '/h/.bun/install/cache', optional: true }, '/srv/work',
   ]);
-  const mac = storageRoots({ T3ORQ_HOME: '/h/orq', npm_config_store_dir: '/s/pnpm' }, { t3Home: '/h/t3' }, { home: '/h', platform: 'darwin', tmpdir: '/var/folders/x' });
-  assert.deepEqual(mac, ['/h/orq', '/h/t3/worktrees', '/var/folders/x', '/s/pnpm', '/h/.bun/install/cache']);
+  const mac = storageRoots({ T3ORQ_HOME: '/h/orq', npm_config_store_dir: '/s/pnpm' }, { t3Home: '/h/t3' }, { home: '/h', platform: 'darwin', tmpdir: '/var/folders/x', cwd: '/checkout' });
+  assert.deepEqual(mac, ['/h/orq', '/checkout', '/h/t3', { path: '/h/t3/worktrees', optional: true }, '/var/folders/x', { path: '/s/pnpm', optional: true }, { path: '/h/.bun/install/cache', optional: true }]);
 });
 
 test('judgeStorage holds under 10% free bytes or inodes, keeps holding through the release band, and can be turned off', () => {
@@ -97,7 +99,7 @@ async function context(t) {
   return ctx;
 }
 
-test('admission: a low disk holds new launches only (gates drain), is published to peers, and keeps the release band', async (t) => {
+test('admission: a low disk holds admission, is published to peers, and keeps the release band', async (t) => {
   const ctx = await context(t);
   const go = (storage) => admission(ctx, {
     machine: {}, facts: { cores: 8, load1: 0, pressure: {} }, cap: 4, active: 1, storage,
@@ -126,4 +128,62 @@ test('machineAdmission reads the storage roots, and storage false reads nothing'
   assert.equal(a.storageHeld, true);
   const off = await machineAdmission(ctx, { perInstanceLimit: 2, storage: false });
   assert.deepEqual([asked.length, off.storageHeld], [1, false]);
+});
+
+
+test('required unreadable roots hold admission, including failed statfs and malformed telemetry', () => {
+  const roots = ['/required'];
+  for (const deps of [
+    { stat: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } },
+    { stat: () => ({ dev: 1 }), statfs: () => { throw Object.assign(new Error('I/O'), { code: 'EIO' }); } },
+    { stat: () => ({ dev: 1 }), statfs: () => ({ blocks: 0 }) },
+  ]) {
+    const list = readStorage(roots, deps);
+    assert.equal(list[0].path, '/required');
+    assert.equal(judgeStorage(list).held, true);
+    assert.match(judgeStorage(list).reasons[0], /disk \/required: storage probe failed/);
+  }
+});
+
+test('a failed statfs does not suppress the usable second path on the same device', () => {
+  const asked = [];
+  const list = readStorage(['/first', '/second', '/third'], {
+    stat: () => ({ dev: 1 }),
+    statfs: (p) => {
+      asked.push(p);
+      if (p === '/first') throw Object.assign(new Error('I/O'), { code: 'EIO' });
+      return disk(1, 4, 50).s;
+    },
+  });
+  assert.deepEqual(asked, ['/first', '/second']);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].path, '/second');
+  assert.equal(list[0].bytesPct, 4);
+  assert.deepEqual(judgeStorage(list).holding, ['bytes:/second']);
+});
+
+test('missing optional store uses its parent volume; an unreadable optional store holds', () => {
+  const root = { path: '/cache/new/store', optional: true };
+  const list = readStorage([root], fakeFs({ '/cache': disk(2, 3, 30) }));
+  assert.equal(list[0].bytesPct, 3);
+  assert.equal(judgeStorage(list).held, true);
+  const denied = readStorage([root], { stat: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } });
+  assert.equal(denied[0].error, 'EACCES');
+});
+
+test('T3CODE_HOME wins over machine config and checkout is included', () => {
+  const roots = storageRoots({ T3ORQ_HOME: '/orq', T3CODE_HOME: '/active-t3' }, { t3Home: '/old-t3' }, { cwd: '/actual-checkout' });
+  assert.ok(roots.includes('/actual-checkout'));
+  assert.ok(roots.includes('/active-t3'));
+  assert.ok(roots.some((r) => r.path === '/active-t3/worktrees'));
+  assert.equal(roots.includes('/old-t3'), false);
+});
+
+test('storage hysteresis keeps holding at the exact release boundary for bytes and inodes', () => {
+  for (const [kind, field] of [['bytes', 'bytesPct'], ['inodes', 'inodesPct']]) {
+    const held = [`${kind}:/disk`];
+    assert.equal(judgeStorage([{ path: '/disk', [field]: 12.5 }], {}, held).held, true);
+    assert.equal(judgeStorage([{ path: '/disk', [field]: 12.6 }], {}, held).held, false);
+    assert.equal(judgeStorage([{ path: '/disk', [field]: 10 }]).held, false);
+  }
 });

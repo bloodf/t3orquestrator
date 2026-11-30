@@ -169,15 +169,16 @@ test('watchdog: a hold, another thread or a thread back at work appearing while 
   assert.deepEqual(n.sent, []);
 });
 
-test('watchdog: a start that keeps failing rotates routes and escalates at the limit', async (t) => {
+test('watchdog: an ambiguous start retains an intent and cannot launch duplicate replacements', async (t) => {
   const w = await setup(t, { status: 'failed' });
   const t3 = w.t3;
   w.t3 = () => ({ ...t3(), startThread: (a) => { w.started.push(a); throw new Error('T3 is down'); } });
   const lines = [];
   for (let i = 0; i < 4; i += 1) lines.push((await tick(w, NOW + i * 10 * MIN))[0]);
-  assert.deepEqual(w.started.map((a) => `${a.provider} ${a.model}`), ['pb big', 'pc mid', 'pa big']);
+  assert.deepEqual(w.started.map((a) => `${a.provider} ${a.model}`), ['pb big']);
   assert.match(lines[0], /failed to start: T3 is down/);
-  assert.match(lines[3], /3 fresh threads in 2 h did not hold; escalated/);
+  assert.match(lines[1], /unreconciled start intent/);
+  assert.ok(await read(path.join(w.dir, 'pending-start.json')));
   assert.match(await read(path.join(w.dir, 'replaced')), /pb big failed/);
 });
 
@@ -237,4 +238,60 @@ test('watchdog install (macOS): a failed bootstrap is reported, and the next ins
   assert.equal(await i.go(), 0);
   assert.match(i.out.at(-1), /is current and loaded/);
   assert.ok(!i.calls.some((c) => c.startsWith('launchctl bootstrap')));
+});
+
+test('duplicate entries for the same project cannot nudge or replace either controller', async (t) => {
+  const w = await setup(t, { status: 'failed' });
+  const alias = path.join(w.home, 'watchdog', 'beta');
+  await fs.cp(w.dir, alias, { recursive: true });
+  await fs.writeFile(path.join(alias, 'thread'), 'another-thread\n');
+  const lines = await tick(w, NOW);
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => line.includes('duplicate watchdog entries')));
+  assert.deepEqual(w.started, []);
+  assert.deepEqual(w.sent, []);
+});
+
+test('watchdog: persistent stop through a path alias survives ticks and does not call T3', async (t) => {
+  const { stopController } = await import('../lib/controller.mjs');
+  const w = await setup(t, { status: 'failed' });
+  const alias = path.join(w.root, 'alias');
+  await fs.symlink(w.project, alias);
+  await stopController(alias);
+  w.t3 = () => { throw new Error('stopped controller must not access T3'); };
+  for (const now of [NOW, NOW + 10 * MIN]) assert.match((await tick(w, now))[0], /desired state is stopped/);
+  assert.deepEqual(w.started, []);
+});
+
+test('watchdog: a stop appearing during route selection fences the start', async (t) => {
+  const { readController, saveController } = await import('../lib/controller.mjs');
+  const w = await setup(t, { status: 'failed' });
+  const lines = await tick(w, NOW, { deps: { createT3: w.t3, exec: () => ({}), watchdogRoute: async () => {
+    const c = await readController(w.project);
+    await saveController(w.project, { ...c, desiredState: 'stopped', generation: c.generation + 1 });
+    return [{ instance: 'pb', model: 'big' }];
+  } } });
+  assert.match(lines[0], /desired state is stopped/);
+  assert.deepEqual(w.started, []);
+});
+
+test('watchdog: accepted start followed by transport error blocks even a renamed watchdog entry', async (t) => {
+  const w = await setup(t, { status: 'failed' });
+  const original = w.t3;
+  w.t3 = () => ({ ...original(), startThread: (a) => { w.started.push(a); throw new Error('response lost after acceptance'); } });
+  assert.match((await tick(w, NOW))[0], /response lost after acceptance/);
+  await fs.rename(w.dir, path.join(path.dirname(w.dir), 'renamed'));
+  const dir = path.join(path.dirname(w.dir), 'renamed');
+  await fs.rm(path.join(dir, 'pending-start.json'));
+  assert.match((await tick(w, NOW + 10 * MIN))[0], /unreconciled start intent/);
+  assert.equal(w.started.length, 1);
+});
+
+test('watchdog: project config naming a different controller blocks a stale entry', async (t) => {
+  const w = await setup(t, { status: 'failed' });
+  const file = path.join(w.project, '.orq', 'config.json');
+  const config = JSON.parse(await fs.readFile(file, 'utf8'));
+  await fs.writeFile(file, JSON.stringify({ ...config, orchestrator: { instance: 'pa', model: 'big', threadId: 'current-owner' } }));
+  assert.match((await tick(w, NOW))[0], /stale controller ownership/);
+  assert.deepEqual(w.started, []);
 });

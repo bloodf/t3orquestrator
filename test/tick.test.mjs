@@ -346,9 +346,9 @@ test('a final gate result for another head is ignored and the gate restarts', ()
   assert.deepEqual(r.actions, [{ type: 'final-gate' }]);
 });
 
-test('rule 5: a lease whose heartbeat is older than the TTL stops counting', () => {
+test('rule 5: stale heartbeat alone never releases a launched thread slot', () => {
   const stale = lease('x1', { heartbeatAt: NOW - 31 * MIN });
-  assert.deepEqual(launches(go(doneA, { cap: 1, leases: [stale] })).map((a) => a.unit), ['b']);
+  assert.deepEqual(launches(go(doneA, { cap: 1, leases: [stale] })), []);
   assert.deepEqual(launches(go(doneA, { cap: 1, leases: [stale], config: { leaseTtlMinutes: 60 } })), []);
 });
 
@@ -597,13 +597,13 @@ test('K7: a quiet running thread is reported at stallMinutes and given up at twi
   const [relaunch] = launches(roomy);
   assert.equal(relaunch.unit, 'a');
   assert.notEqual(relaunch.key, 'a::m2');
-  // once the abandoned lease is gone (thread ended, or its TTL ran out) the next tick launches with cap 1
+  // once the abandoned lease is gone (thread ended and reconciliation confirmed it) the next tick launches with cap 1
   const freed = go([launched('a'), { type: 'thread-ended', unit: 'a', at: 3, status: 'stalled' }], { cap: 1 });
   assert.equal(launches(freed)[0].unit, 'a');
   const expired = go([launched('a'), { type: 'thread-ended', unit: 'a', at: 3, status: 'stalled' }], {
     cap: 1, leases: [lease('t-a', { project: '/p', unit: 'a', abandoned: true, heartbeatAt: NOW - 31 * MIN })],
   });
-  assert.equal(launches(expired)[0].unit, 'a');
+  assert.deepEqual(launches(expired), []);
   const held = go([launched('a'), { type: 'thread-ended', unit: 'a', at: 3, status: 'stalled' }], {
     cap: 1, leases: [lease('t-a', { project: '/p', unit: 'a', abandoned: true, heartbeatAt: NOW - 5 * MIN })],
   });
@@ -821,9 +821,9 @@ test('hold: no launch while the machine is held; the report says what waits and 
   assert.deepEqual([launches(free).length, free.report.held], [2, false]);
 });
 
-test('hold: only new launches and feedback wait; unit gates, the final gate and integration keep draining', () => {
+test('hold: launches, feedback and new gates wait; integration keeps draining', () => {
   const gating = go([launched('a'), ended('a')], { hold: HOLD });
-  assert.deepEqual(types(gating).filter((x) => x === 'gate-start'), ['gate-start']);
+  assert.deepEqual(types(gating).filter((x) => x === 'gate-start'), []);
   const passed = go([launched('a'), ended('a'), gateStarted('a'), gatedEv('a', 'pass')], { hold: HOLD });
   assert.deepEqual(types(passed).filter((x) => x === 'integrate'), ['integrate']);
   const failedOnce = go([launched('a'), ended('a'), gateStarted('a'), gatedEv('a', 'fail')], { hold: HOLD, threads: { 't-a': thread('t-a', { status: 'completed' }) } });
@@ -831,7 +831,7 @@ test('hold: only new launches and feedback wait; unit gates, the final gate and 
   assert.equal(failedOnce.report.held, true);
   const one = { goal: 'g', units: [unit('a')] };
   const final = go(doneA, { plan: one, hold: HOLD });
-  assert.deepEqual([types(final).includes('final-gate'), final.report.done], [true, false]);
+  assert.deepEqual([types(final).includes('final-gate'), final.report.done], [false, false]);
 });
 
 test('hold: a failing protected service starts no new gate or final gate; results are read and passed work integrates', () => {
@@ -856,4 +856,21 @@ test('hold: a running gate result is still read, and a held machine with nothing
   assert.ok(evTypes(r).includes('gated:a'));
   const idle = go([launched('a')], { hold: HOLD, plan: { goal: 'g', units: [unit('a')] }, threads: { 't-a': thread('t-a') }, leases: [lease('t-a', { project: '/p' })] });
   assert.equal(idle.report.held, false);
+});
+
+
+test('disk hold stops unit, ordinary final and rolling final starts while running results drain', () => {
+  const hold = { reasons: ['disk /tmp: 3% space free (limit 10%)'], storage: true };
+  const waiting = go([launched('a'), ended('a')], { hold });
+  assert.equal(types(waiting).includes('gate-start'), false);
+  assert.equal(waiting.report.held, true);
+  const one = { goal: 'g', units: [unit('a')] };
+  assert.equal(types(go(doneA, { plan: one, hold })).includes('final-gate'), false);
+  const rolling = go(doneA, { hold, config: { continuous: true } });
+  assert.equal(types(rolling).includes('final-gate'), false);
+  const g = { a: { running: false, result: { verdict: 'pass', failures: [], flags: [], headSha: B } } };
+  const read = go([launched('a'), ended('a'), gateStarted('a')], { hold, gates: g, plan: one });
+  assert.ok(evTypes(read).includes('gated:a'));
+  const busy = go([launched('a'), ended('a'), gateStarted('a')], { hold, gates: { a: { running: true } }, plan: one });
+  assert.deepEqual(types(busy), []);
 });

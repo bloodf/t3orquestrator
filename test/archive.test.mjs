@@ -158,7 +158,7 @@ test('archive removes leftover leases of this project with a note', async (t) =>
   const lease = (threadId, project) => ({ threadId, project, unit: 'a', instance: 'pa', model: 'm2', startedAt: NOW, heartbeatAt: NOW, blocked: false });
   await writeLease(dir, lease('mine', p.repo));
   await writeLease(dir, lease('theirs', '/other'));
-  const r = await orq(['plan', 'archive'], p);
+  const r = await orq(['plan', 'archive'], p, [{ threadId: 'mine', projectId: 'fixture', status: 'completed', updatedAt: new Date(NOW).toISOString(), itemCount: 0 }]);
   assert.match(r.out, /\nnote: removed 1 lease left by the archived plan\n$/);
   assert.deepEqual((await listLeases(dir)).map((l) => l.threadId), ['theirs']);
 });
@@ -291,15 +291,16 @@ test('archive removes a clean worker worktree and keeps its branch', async (t) =
   assert.deepEqual(branches(p), before);
 });
 
-test('archive saves the uncommitted work of a worker worktree as a patch, then removes it; the branch stays', async (t) => {
+test('archive keeps uncommitted worker work without salvage or force; the branch stays', async (t) => {
   const { p } = await finished(t);
   const dir = addWorker(p, 'w1', 'orq/p1/a-a1');
-  await fs.writeFile(path.join(dir, 'stray.txt'), 'x\n');
+  const source = Buffer.alloc(300 * 1024, 1);
+  await fs.writeFile(path.join(dir, 'stray.txt'), source);
   const r = await orq(['plan', 'archive'], p);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, new RegExp(`\nremoved 1 worker worktrees, freed .*\nsaved uncommitted work of orq/p1/a-a1 to .orq/salvage/a-a1-${NOW}.patch\n`));
-  assert.match(await fs.readFile(orqPath(p, 'salvage', `a-a1-${NOW}.patch`), 'utf8'), /\+\+\+ b\/stray.txt/);
-  assert.equal(await exists(dir), false);
+  assert.match(r.out, /note: kept worktree .*uncommitted work/);
+  assert.equal(await exists(orqPath(p, 'salvage')), false);
+  assert.deepEqual(await fs.readFile(path.join(dir, 'stray.txt')), source);
   assert.ok(branches(p).includes('orq/p1/a-a1'));
 });
 
@@ -311,7 +312,7 @@ test('archive with cleanup false keeps a worker worktree with an untracked file 
   await fs.writeFile(path.join(dir, 'stray.txt'), 'x\n');
   const r = await orq(['plan', 'archive'], p);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, new RegExp(`\\nnote: kept worktree ${dir}: .*(untracked|modified)`));
+  assert.match(r.out, new RegExp(`\\nnote: kept worktree ${dir}: .*(uncommitted|untracked|modified)`));
   assert.doesNotMatch(r.out, /removed \d+ worker/);
   assert.equal(await exists(dir), true);
   assert.ok(branches(p).includes('orq/p1/a-a1'));
@@ -365,7 +366,7 @@ test('C1: archive keeps an abandoned lease (its thread may still run) and says t
   const lease = (threadId, over = {}) => ({ threadId, project: p.repo, unit: 'a', instance: 'pa', model: 'm2', startedAt: NOW, heartbeatAt: NOW, blocked: false, ...over });
   await writeLease(dir, lease('mine'));
   await writeLease(dir, lease('quiet', { abandoned: true }));
-  const r = await orq(['plan', 'archive'], p);
+  const r = await orq(['plan', 'archive'], p, [{ threadId: 'mine', projectId: 'fixture', status: 'completed', updatedAt: new Date(NOW).toISOString(), itemCount: 0 }]);
   assert.equal(r.code, 0, r.err);
   const lines = r.out.trim().split('\n');
   assert.ok(lines.includes('note: removed 1 lease left by the archived plan'), r.out);
@@ -386,4 +387,26 @@ test('archive refuses while a final run started on an older head still runs (con
   await fs.mkdir(orqPath(p, 'units', 'integration'), { recursive: true });
   await fs.writeFile(orqPath(p, 'units', 'integration', 'gate-1.pid'), `${process.pid}\n`);
   assert.equal((await orq(['plan', 'archive'], p)).err, 'orq: plan: cannot archive: the final gate is running\n');
+});
+
+test('archive refuses a running decision and retains its lease and state', async (t) => {
+  const { p } = await finished(t);
+  await fs.writeFile(orqPath(p, 'asks.json'), JSON.stringify({ asks: [{ n: 7, threadId: 'decision-live', status: 'running' }] }));
+  await writeLease(path.join(p.home, 'leases'), { threadId: 'decision-live', project: p.repo, unit: 'ask-7', instance: 'pa', model: 'm2', startedAt: NOW });
+  const r = await orq(['plan', 'archive'], p);
+  assert.equal(r.code, 4);
+  assert.match(r.err, /decision 7 is running/);
+  assert.equal(await exists(orqPath(p, 'ledger.jsonl')), true);
+  assert.equal((await listLeases(path.join(p.home, 'leases')))[0].threadId, 'decision-live');
+});
+
+test('archive retains an unaccounted live thread lease instead of freeing its slot', async (t) => {
+  const { p } = await finished(t);
+  const dir = path.join(p.home, 'leases');
+  await writeLease(dir, { threadId: 'unknown-live', project: p.repo, unit: 'a', instance: 'pa', model: 'm2', startedAt: NOW });
+  const r = await orq(['plan', 'archive'], p, [{ id: 'unknown-live', status: 'running' }]);
+  assert.equal(r.code, 0, r.err);
+  const [lease] = await listLeases(dir);
+  assert.equal(lease.threadId, 'unknown-live');
+  assert.equal(lease.abandoned, true);
 });

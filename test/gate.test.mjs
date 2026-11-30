@@ -608,3 +608,53 @@ test('install cache: a hit skips setup, a miss runs setup and publishes, a faile
   assert.equal(c.setupFailed, true);
   assert.deepEqual(broken.seen, [['restore', WORKDIR]]);
 });
+
+test('defaultRun bounds newline-free tails and preserves the full log and exact exit', { timeout: 10000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-long-line-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const logFile = path.join(dir, 'output.log');
+  const r = await defaultRun(`node -e 'for(let i=0;i<128;i++)process.stdout.write("x".repeat(8192));process.stdout.write("END");process.exitCode=7'`, {
+    cwd: dir, timeoutMs: 5000, logFile,
+  });
+  assert.equal(r.code, 7);
+  assert.equal(r.timedOut, false);
+  assert.ok(Buffer.byteLength(r.output) <= 64 * 1024);
+  assert.ok(r.output.endsWith('END'));
+  const log = await fs.readFile(logFile);
+  assert.equal(log.length, 1024 * 1024 + 3);
+  assert.equal(log.subarray(-3).toString(), 'END');
+});
+
+test('runGate bounds serialized step tails even for an injected megabyte line', async () => {
+  const r = await gate({ script: { ev: [{ code: 7, output: 'x'.repeat(1024 * 1024) }] }, retry: false });
+  assert.equal(r.verdict, 'fail');
+  assert.equal(r.steps[0].code, 7);
+  assert.equal(r.steps[0].tailTruncated, true);
+  assert.ok(Buffer.byteLength(r.steps[0].tail) <= 16 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(r)) < 20 * 1024);
+});
+
+test('runGate shares one byte log budget across setup, checks and their retries', { timeout: 10000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-log-budget-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const logFile = path.join(dir, 'output.log');
+  const write = `node -e 'process.stdout.write("x".repeat(700))'`;
+  const r = await gate({
+    unit: unit({ evidence: null }), checks: { setup: write, unit: `${write}; exit 7` }, logFile, maxLogBytes: 1000,
+    run: (command, opts) => defaultRun(command, { ...opts, cwd: dir }),
+  });
+  assert.equal(r.verdict, 'fail');
+  assert.deepEqual(r.steps.map((s) => [s.name, s.code]), [['setup', 0], ['checks', 7], ['checks (retry)', 7]]);
+  assert.equal(r.logIncomplete, true);
+  const log = await fs.readFile(logFile, 'utf8');
+  assert.equal(Buffer.byteLength(log), 1000 + Buffer.byteLength('\n== log truncated\n'));
+  assert.equal(log.split('== log truncated').length - 1, 1);
+  assert.ok(r.steps[2].tail.endsWith('x'));
+});
+
+test('runGate bounds multibyte tails without introducing split UTF-8 characters', async () => {
+  const r = await gate({ script: { ev: [{ code: 7, output: '😀'.repeat(1024 * 1024) }] }, retry: false });
+  assert.equal(r.verdict, 'fail');
+  assert.ok(Buffer.byteLength(r.steps[0].tail) <= 16 * 1024);
+  assert.ok(!r.steps[0].tail.includes('\uFFFD'));
+});

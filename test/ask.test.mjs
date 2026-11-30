@@ -218,8 +218,12 @@ test('ask: status shows a running decision; archive moves asks.json and frees it
   assert.equal(sum.code, 0, sum.err);
   assert.match(await fs.readFile(path.join(p.repo, '.orq/summary.md'), 'utf8'), /## Decisions taken without you\n\n- Which port should the server use\? → use 8080 \(pb::m4\)\n/);
   const archived = await orq(['plan', 'archive'], p);
-  assert.equal(archived.code, 0, archived.err);
-  assert.match(archived.out, /\nnote: decision 2 is still running in thread ask-th; its outcome will not be recorded\n/);
+  assert.equal(archived.code, 4);
+  assert.match(archived.err, /decision 2 is running/);
+  assert.equal(fsSync.existsSync(path.join(p.repo, '.orq/asks.json')), true);
+  await orq(['ask', '--show', '2'], p, { statuses: ['completed'] }, { stdin: '' });
+  const finishedArchive = await orq(['plan', 'archive'], p);
+  assert.equal(finishedArchive.code, 0, finishedArchive.err);
   assert.equal((await orq(['ask', '--show', '2'], p, {}, { stdin: '' })).out, 'escalate: no decision (decision 2 is not in this plan)\n');
   assert.equal((await orq(['ask', '--show'], p, {}, { stdin: '' })).out, 'escalate: no decision (no decision in this plan)\n');
   assert.equal(fsSync.existsSync(path.join(p.repo, '.orq/asks.json')), false);

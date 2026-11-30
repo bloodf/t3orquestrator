@@ -658,7 +658,10 @@ test('machine gate budget: a gate starts only while gateCap has room over every 
     verdict: 'pass', failures: [], flags: [], headSha: sha,
   }));
   assert.equal((await collectGate(s.fx, 'a', 1, sha)).result.verdict, 'pass');
-  await assert.rejects(fs.stat(path.join(dir(s), `${spawned[0]}.json`))); // finished: its budget slot is free
+  assert.equal((await liveGateLeases(dir(s), deps)).length, 1); // result alone is not process termination
+  alive.delete(5151);
+  await collectGate(s.fx, 'a', 1, sha);
+  await assert.rejects(fs.stat(path.join(dir(s), `${spawned[0]}.json`))); // confirmed ended: its budget slot is free
   assert.equal(defaultGateCap(10), 2);
   assert.equal(defaultGateCap(20), 2);
   assert.equal(defaultGateCap(32), 4);
@@ -964,7 +967,7 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
   assert.deepEqual(afterSetup.failures, ['setup timed out (the limit is 1440 min a step; "orq config set finalTimeoutMinutes <minutes>" raises it)']);
 });
 
-test('item 1: a leftover pid file with a result present reads as finished and is removed', async (t) => {
+test('item 1: a result is readable but a live reporter retains its pid identity', async (t) => {
   const s = await setup(t, [unitSpec('a')], { fx: { isAlive: () => true } });
   const file = (ext) => gateFile(s.p.repo, 'a', 1, ext);
   await fs.mkdir(path.dirname(file('pid')), { recursive: true });
@@ -973,6 +976,9 @@ test('item 1: a leftover pid file with a result present reads as finished and is
   const g = await collectGate(s.fx, 'a', 1, 'e'.repeat(40));
   assert.equal(g.running, false);
   assert.equal(g.result.verdict, 'pass');
+  assert.ok(await fs.stat(file('pid')));
+  s.fx.isAlive = () => false;
+  await collectGate(s.fx, 'a', 1, 'e'.repeat(40));
   await assert.rejects(fs.stat(file('pid')), /ENOENT/);
 });
 
@@ -1427,4 +1433,37 @@ test('T2: two commits are counted in the plural', async (t) => {
   const r = await s.act(launchA('a', otherModel));
   assert.deepEqual(r.notes, ['note: unit a continues on pb::m2 from 2 commits left by pa::m2']);
   assert.match(s.t3.calls.filter((c) => c[0] === 'start').at(-1)[1].message, /Its committed work \(2 commits, /);
+});
+
+test('gate-run: a megabyte newline-free failure finishes reporting, keeps bounded diagnostics and raw evidence', { timeout: 10000 }, async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  const quiet = { write: () => {} };
+  const output = 'x'.repeat(1024 * 1024);
+  const run = async (_command, { logFile }) => {
+    fsSync.appendFileSync(logFile, output);
+    return { code: 7, output, timedOut: false };
+  };
+  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run } });
+  assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
+  assert.equal(await orq(['config', 'set', 'checks.full', 'false']), 0);
+  assert.equal(await orq(['gate-run', 'integration', '1', sha]), 0);
+  const finalText = await fs.readFile(gateFile(s.p.repo, 'integration', 1, 'json'), 'utf8');
+  const final = JSON.parse(finalText);
+  assert.equal(final.verdict, 'fail');
+  assert.equal(final.headSha, sha);
+  assert.equal(final.steps[0].code, 7);
+  assert.equal(final.baseline.incomplete, true);
+  assert.ok(Buffer.byteLength(finalText) < 20 * 1024);
+  assert.ok((await fs.stat(path.join(s.p.repo, final.output))).size >= 1024 * 1024);
+  assert.equal(await orq(['gate-run', 'a', '1', sha]), 0);
+  const unitText = await fs.readFile(gateFile(s.p.repo, 'a', 1, 'json'), 'utf8');
+  const unit = JSON.parse(unitText);
+  assert.equal(unit.verdict, 'fail');
+  assert.equal(unit.steps[0].code, 7);
+  assert.equal(unit.baselineIncomplete, true);
+  assert.ok(Buffer.byteLength(unitText) < 36 * 1024);
+  assert.ok((await fs.stat(path.join(s.p.repo, unit.output))).size >= 1024 * 1024);
+  assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'report.json')), false);
 });

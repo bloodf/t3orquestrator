@@ -129,7 +129,7 @@ test('tendLeases: a decision thread keeps its lease while .orq/asks.json lists i
   assert.deepEqual(await s.leases(), []);
 });
 
-test('tendLeases: an abandoned lease holds its slot while T3 shows its thread active, unrefreshed; it goes when the thread ends, disappears or its TTL runs out', async (t) => {
+test('tendLeases: an abandoned lease holds its slot while T3 shows its thread active, unrefreshed; only confirmed termination frees it, not missing telemetry or TTL', async (t) => {
   const s = await setup(t);
   const gone = { ...s.ahead('a'), threadId: 'th-old', abandoned: true, heartbeatAt: NOW - 5 * MIN };
   await writeLease(s.dir, gone);
@@ -141,8 +141,8 @@ test('tendLeases: an abandoned lease holds its slot while T3 shows its thread ac
   assert.deepEqual(await s.leases(), []);
   await writeLease(s.dir, gone);
   await tendLeases(s.fx, state, {}, { ttlMs: 30 * MIN });
-  assert.deepEqual(await s.leases(), []);
+  assert.equal((await s.leases()).length, 1);
   await writeLease(s.dir, { ...gone, heartbeatAt: NOW - 31 * MIN });
   await tendLeases(s.fx, state, { 'th-old': { id: 'th-old', status: 'running' } }, { ttlMs: 30 * MIN });
-  assert.deepEqual(await s.leases(), []);
+  assert.equal((await s.leases()).length, 1);
 });

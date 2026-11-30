@@ -15,7 +15,7 @@
 #   AGE          minutes a temp entry must be idle (default 360)
 #   ORQ          the orq command (default: node <kit>/bin/orq.mjs)
 #   MAINT_TEMP_ROOTS  tests only (ORQ_MAINT_TEST=1, every root inside ORQ_MAINT_TEST_AREA): space-separated temp roots
-#                     instead of the built-in list; set any other way, the script deletes nothing. MAINT_DOCKER=0 skips docker
+#                     instead of the built-in list; set any other way, the script deletes nothing. MAINT_DOCKER=1 explicitly opts into Docker pruning
 #   $T3ORQ_HOME/maint-skip  globs of paths never touched, one per line
 # Runs at the lowest I/O priority it can get: ionice -c3 + nice on Linux, taskpolicy -b on macOS.
 set -u
@@ -105,7 +105,7 @@ done < "$work/roots"
 
 # Docker: build cache older than a day and dangling images. Tagged images (rollback copies), containers and volumes
 # are never touched.
-if [ -z "$DRY" ] && [ "${MAINT_DOCKER:-1}" != 0 ] && command -v docker >/dev/null 2>&1; then
+if [ -z "$DRY" ] && [ "${MAINT_DOCKER:-0}" = 1 ] && command -v docker >/dev/null 2>&1; then
   docker builder prune -f --filter until=24h >/dev/null 2>&1
   docker image prune -f >/dev/null 2>&1
 fi
