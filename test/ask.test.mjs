@@ -232,7 +232,7 @@ test('ask: status shows a running decision; archive moves asks.json and frees it
   assert.match(old.out, /- Which port should the server use\? → use 8080 \(pb::m4\)/);
 });
 
-test('ask: runtime failures after the arguments are checked end in escalate:, exit 0, and leak no lease', async (t) => {
+test('ask: runtime errors escalate and preserve any successfully started thread lease', async (t) => {
   for (const file of ['.orq/asks.json', '.orq/plan.json']) {
     const p = await makeProject(t, [unitSpec('a')]);
     await fs.writeFile(path.join(p.repo, file), '{ not json');
@@ -244,14 +244,17 @@ test('ask: runtime failures after the arguments are checked end in escalate:, ex
   const reg = await makeProject(t, [unitSpec('a')]);
   await fs.writeFile(path.join(reg.home, 'registry.json'), '[');
   assert.match((await orq(['ask'], reg)).out, /^escalate: no decision \(.+\)\n$/);
-  // an archive starts while the thread is starting: the record cannot be written, so the lease is released
+  // An archive blocks recording after start: retain the live lease and do not blame the provider.
   const p = await makeProject(t, [unitSpec('a')]);
   const marker = path.join(p.repo, '.orq/archiving.json');
   const r = await orq(['ask'], p, { onStart: () => fsSync.writeFileSync(marker, '{"planId":"p1"}') });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^escalate: no decision \(an archive of plan p1 was interrupted; [^\n]*\)\n$/);
-  assert.deepEqual(await leases(p), []);
-  assert.equal((await readJson(path.join(p.home, 'registry.json'))).models['pb::m4'].failures, 1);
+  const kept = await leases(p);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].threadId, 'ask-th');
+  assert.equal(kept[0].abandoned, true);
+  assert.equal((await readJson(path.join(p.home, 'registry.json'))).models['pb::m4'].failures, 0);
   assert.equal((await orq(['ask', '--show'], p, {}, { stdin: '' })).code, 0); // still frozen, still no failed run
 });
 

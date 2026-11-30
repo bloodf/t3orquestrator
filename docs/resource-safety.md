@@ -6,6 +6,8 @@ These controls apply to every project type. They do not resume stopped products,
 
 Unattended worktree cleanup does not force removal of dirty work. Explicit salvage refuses files it cannot recover exactly, staged changes, unresolved indexes and ignored content. Ignore rules do not prove that a file is disposable. Recovery patches do not expire automatically.
 
+Abandoned gate scratch is preserved until a host can verify termination of its full process scope. Direct `gate-run` requires its reserved project, unit, head and process lease; it cannot allocate new work independently.
+
 Generated installs, builds and test data therefore need explicit ownership and verified dead readers before a separate cleanup action can remove them. Do not force prune retained worktrees to obtain space. Package stores and build outputs are separate storage classes. pnpm still installs from its store; compatible gate dependency clones remain private. A failed clone removes its own partial destination.
 
 ## Hold new allocation when capacity is unknown
@@ -24,7 +26,7 @@ An ambiguous launch keeps its resource claim. Confirmed claims do not expire aut
 
 ## Stop dispatch before draining processes
 
-`orq stop --json` writes a persistent stopped controller generation before reporting outstanding leases and claims. It fences cooperative launch, gate, feedback, watchdog and inbox boundaries. It does not cancel T3 threads, kill processes, erase files, or certify a completed drain. Its response explicitly says `terminationVerified: false`.
+`orq stop --json` writes a persistent stopped controller generation before reporting outstanding leases and claims. It fences cooperative launch, gate, feedback, integration, watchdog and inbox boundaries. Commands require the actual T3 caller identity when a controller record exists; reading the configured owner does not grant its authority. It does not cancel T3 threads, kill processes, erase files, or certify a completed drain. Its response explicitly says `terminationVerified: false`.
 
 Confirm host thread and process termination separately before releasing uncertain claims or deleting owned output. A repeated stop preserves the generation and source. Resume or ownership takeover must be explicit through `orq sync` flags. Never resume product work merely because a tooling suite passes.
 

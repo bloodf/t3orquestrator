@@ -448,14 +448,14 @@ test('an unrelated plain directory at workDir is refused and left alone', async 
   await fs.stat(path.join(w.workDir, 'keep.txt'));
 });
 
-test('a leftover directory in .orq/gate/ (a gate killed mid-run) is cleared and the gate runs', async (t) => {
+test('a leftover gate directory is preserved while a new gate runs beside it', async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
   const workDir = path.join(w.repo, '.orq', 'gate', 'u1');
   await fs.mkdir(path.join(workDir, 'node_modules', 'x'), { recursive: true });
   await fs.writeFile(path.join(workDir, 'node_modules', 'x', 'junk.js'), 'junk');
   const r = await real(w, 'test -f lib/a.mjs && test ! -d node_modules', { workDir });
   assert.equal(r.verdict, 'pass', JSON.stringify(r.failures));
-  await assert.rejects(fs.stat(workDir));
+  assert.equal(await fs.readFile(path.join(workDir, 'node_modules/x/junk.js'), 'utf8'), 'junk');
 });
 
 test('a leftover in .orq/gate/ that cannot be cleared (an orphaned step still owns it) is left alone and the gate runs beside it', async (t) => {

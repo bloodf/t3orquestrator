@@ -13,16 +13,24 @@ import { ensurePlanStarted } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
-  confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease,
+  confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readLines } from '../lib/store.mjs';
-import { gateFile } from '../lib/paths.mjs';
-import { run as cli } from '../lib/cli.mjs';
+import { gateFile, gateLeasesDir } from '../lib/paths.mjs';
+import { run as rawCli } from '../lib/cli.mjs';
 import { observeThreads } from '../lib/wait-threads.mjs';
 import {
   makeProject, unitSpec, commitOn, sh,
 } from './support/project.mjs';
+
+// Runtime gate-run requires a reservation. These in-process fixtures stand in for the admitted parent.
+const cli = async (args, ctx) => {
+  if (args[0] !== 'gate-run') return rawCli(args, ctx);
+  const id = newGateLeaseId();
+  await writeGateLease(gateLeasesDir(ctx.env), { id, project: ctx.cwd, unit: args[1], headSha: args[3], reservation: true, startedAt: Date.now() });
+  return rawCli(args, { ...ctx, env: { ...ctx.env, ORQ_GATE_LEASE: id } });
+};
 
 const NOW = Date.parse('2026-11-12T12:00:00Z');
 const git = createGit({ exec: defaultExec });

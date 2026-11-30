@@ -126,7 +126,7 @@ test('cleanup: changes over the salvage cap keep the worktree; a missing worktre
   assert.equal(await exists(orqDir(p, 'salvage')), false);
 });
 
-test('cleanup: gate checkouts and leftovers go unless their gate is running', async (t) => {
+test('cleanup: gate scratch stays without verified termination of its full process scope', async (t) => {
   const p = await makeProject(t, [unitSpec('a'), unitSpec('b')]);
   const gate = (n) => orqDir(p, 'gate', n);
   sh(p.repo, 'worktree', 'add', '-q', '--detach', gate('a'), p.baseSha); // a registered checkout a killed gate left
@@ -136,11 +136,11 @@ test('cleanup: gate checkouts and leftovers go unless their gate is running', as
   await fs.writeFile(orqDir(p, 'units', 'b', 'gate-1.pid'), `${process.pid}\n`); // b's gate is running
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
   const r = await cleanAll(fxOf(p));
-  assert.equal(r.gates.length, 2);
-  assert.equal(await exists(gate('a')), false);
-  assert.equal(await exists(`${gate('a')}.gate-999999-1`), false);
+  assert.equal(r.gates.length, 0);
+  assert.equal(await exists(gate('a')), true);
+  assert.equal(await exists(`${gate('a')}.gate-999999-1`), true);
   assert.equal(await exists(gate('b')), true);
-  assert.doesNotMatch(listed(p), /gate/);
+  assert.match(listed(p), /gate/);
 });
 
 test('sweepIfDue: runs on the first poll, then only when a unit ended, a head shipped, or the interval passed', async (t) => {
