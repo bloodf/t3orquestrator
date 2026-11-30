@@ -4,6 +4,8 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { run } from '../lib/cli.mjs';
+import { spawnSync } from 'node:child_process';
+import { startSideThread } from '../lib/side-thread.mjs';
 import { commit } from '../lib/ledger.mjs';
 import { listLeases, writeLease } from '../lib/leases.mjs';
 import {
@@ -71,6 +73,57 @@ async function integratedProject(t, opts = {}) {
 const readJson = async (f) => JSON.parse(await fs.readFile(f, 'utf8'));
 const reviews = (p) => readJson(path.join(p.repo, '.orq/reviews.json'));
 const registry = (p) => readJson(path.join(p.home, 'registry.json'));
+
+for (const boundary of ['before-record', 'after-retirement']) {
+  test(`review crash ${boundary} cannot duplicate its persisted reviewer`, async (t) => {
+    const p = await integratedProject(t, { cap: 8 });
+    const script = `
+      import fs from 'node:fs/promises';
+      import path from 'node:path';
+      import { run } from ${JSON.stringify(new URL('../lib/cli.mjs', import.meta.url).href)};
+      const [p,now,boundary]=JSON.parse(process.argv[1]);
+      const rename=fs.rename, remove=fs.rm;
+      fs.rename=async(from,to)=>{
+        if(boundary==='before-record' && to===path.join(p.repo,'.orq/reviews.json')) process.exit(73);
+        return rename(from,to);
+      };
+      fs.rm=async(file,...rest)=>{
+        const result=await remove(file,...rest);
+        if(boundary==='after-retirement' && path.dirname(String(file))===path.join(p.home,'leases') && path.basename(String(file)).startsWith('reserve-')) process.exit(73);
+        return result;
+      };
+      const code=await run(['review','start'],{cwd:p.repo,env:p.env,now:()=>now,stdout:{write(){}},stderr:{write(s){process.stderr.write(s)}},deps:{readMachine:()=>({cores:8,availableMemBytes:2**34,load1:0}),exec:()=>({code:0,stdout:JSON.stringify({threadId:'persisted-reviewer',projectId:'p',runId:'r'}),stderr:''})}});
+      process.exit(code||74);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([p, NOW, boundary])], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(child.status, 73, child.stderr);
+    const held = await listLeases(path.join(p.home, 'leases'));
+    assert.equal(held.some((l) => l.threadId === 'persisted-reviewer'), true);
+    const recorded = await reviews(p).catch(() => ({ reviews: [] }));
+    assert.equal(recorded.reviews.some((r) => r.threadId === 'persisted-reviewer') || held.some((l) => l.startPending), true);
+    let starts = 0;
+    const retry = await startSideThread({ cwd: p.repo, env: p.env, now: () => NOW, deps: { exec: () => { starts++; throw new Error('duplicate'); } } },
+      { bin: 'fake', c: { instance: 'pa', model: 'm2', key: 'pa::m2' }, cap: 8, ttl: 1, kind: 'review', n: 1, jobClass: 'review', message: 'order', worktree: p.baseSha, title: 'same review' });
+    assert.match(retry.error, /START_OUTCOME_UNCERTAIN/);
+    assert.equal(starts, 0);
+  });
+}
+
+test('concurrent admissions cannot start two reviewers for one reserved identity', async (t) => {
+  const p = await integratedProject(t, { cap: 8 });
+  let starts = 0;
+  const ctx = { cwd: p.repo, env: p.env, now: () => NOW, deps: { exec: () => { starts++; return { code: 0, stdout: JSON.stringify({ threadId: 'only-reviewer', projectId: 'p', runId: 'r' }), stderr: '' }; } } };
+  const spec = { bin: 'fake', c: { instance: 'pa', model: 'm2', key: 'pa::m2' }, cap: 8, ttl: 1, kind: 'review', n: 1, jobClass: 'review', message: 'order', worktree: p.baseSha, title: 'same review' };
+  let release;
+  const persisted = new Promise((resolve) => { release = resolve; });
+  const results = await Promise.all([
+    startSideThread(ctx, spec).then((result) => { release(); return result; }),
+    persisted.then(() => startSideThread(ctx, spec)), // a caller that read n before the first start finished
+  ]);
+  assert.equal(starts, 1);
+  assert.equal(results.filter((r) => r.threadId).length, 1);
+  assert.match(results.find((r) => r.error).error, /START_OUTCOME_UNCERTAIN/);
+});
 
 test('start: launches on the integration head with a lease and a record', async (t) => {
   const p = await integratedProject(t);

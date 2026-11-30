@@ -142,7 +142,7 @@ test('side-thread reservations qualify review and decision separately and preser
   }
 });
 
-test('side-thread success transfers ownership before temporary lease removal', async (t) => {
+test('side-thread success keeps intent until its caller records the operation', async (t) => {
   const s = await setup(t);
   const ctx = { cwd: s.projects[0], env: s.env, now: () => 1, deps: { resourceBudgetDeps: { capacity }, exec: () => ({ code: 0, stdout: JSON.stringify({ threadId: 'review-thread', projectId: 'p', runId: 'r' }), stderr: '' }) } };
   const result = await startSideThread(ctx, { bin: 'fake-t3', c: { instance: 'pa', model: 'm2', key: 'pa::m2' }, cap: 8, ttl: 60_000, kind: 'review', n: 1, jobClass: 'review', message: 'order', worktree: 'base', branch: 'branch', title: 'title' });
@@ -150,8 +150,9 @@ test('side-thread success transfers ownership before temporary lease removal', a
   const claims = await listResourceClaims(s.env);
   const leases = await listLeases(path.join(s.root, 'leases'));
   assert.equal(claims[0].threadId, 'review-thread');
-  assert.equal(leases.length, 1);
-  assert.equal(leases[0].resourceClaimId, claims[0].id);
+  assert.equal(leases.length, 2);
+  assert.equal(leases.find((l) => l.startPending).threadId, result.reservation);
+  assert.equal(leases.find((l) => l.threadId === result.threadId).resourceClaimId, claims[0].id);
 });
 
 test('worker launch confirms its claim; uncertain launch failure retains it; unqualified profile never starts', async (t) => {

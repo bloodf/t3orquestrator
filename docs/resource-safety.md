@@ -24,6 +24,8 @@ The default native adapter has no qualified PID headroom and therefore refuses o
 
 An ambiguous launch keeps its resource claim and its default concurrency slot, even when resource budgets are disabled. A durable pending intent is written before starting workers, reviews, decisions or feedback. It does not expire. A persisted matching successor retires it after success. Only local proof that the external call was never entered permits automatic cancellation. A lost response or an arbitrary nonzero exit is not that proof. Reconcile the actual host outcome before retrying; decisions do not silently retry an uncertain start under another number.
 
+Feedback, review and decision intents remain reserved until their operation record is durable. A known host thread ID is recorded in the intent before writing its successor lease. If recording fails or the controller crashes, preserve that identity and reconcile the existing operation; do not create another reviewer or resend feedback. Unacknowledged intents currently remain held for explicit reconciliation. A review identity is rechecked under the controller lock before its external start.
+
 Confirmed claims do not expire automatically. Removing a launched lease requires a matching terminal thread observation whose timestamp is at least the start of its current run. Feedback persists that run clock in the lease. Missing or stale telemetry retains ownership, including during the same poll that observes the missing thread. A dropped thread retains an abandoned lease while it may still run. Archiving refuses active decisions and preserves unknown thread leases.
 
 ## Stop dispatch before draining processes

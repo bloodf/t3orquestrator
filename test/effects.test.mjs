@@ -461,6 +461,41 @@ test('send-feedback: sends first, then records feedback-sent and leases the thre
   assert.equal(s.t3.calls.length, 2);
 });
 
+for (const boundary of ['before-record', 'after-retirement']) {
+  test(`feedback crash ${boundary} cannot resend a persisted successor`, async (t) => {
+    const s = await setup(t, [unitSpec('a')], { cap: 8 });
+    await awaitingFeedback(s);
+    const marker = path.join(s.p.home, 'sent');
+    const script = `
+      import fs from 'node:fs/promises';
+      import path from 'node:path';
+      import { perform } from ${JSON.stringify(new URL('../lib/effects.mjs', import.meta.url).href)};
+      const [p,run,action,now,boundary,marker]=JSON.parse(process.argv[1]);
+      const append=fs.appendFile, remove=fs.rm;
+      fs.appendFile=async(file,data,...rest)=>{
+        if(boundary==='before-record' && String(file).endsWith('ledger.jsonl') && String(data).includes('feedback-sent')) process.exit(73);
+        return append(file,data,...rest);
+      };
+      fs.rm=async(file,...rest)=>{
+        const result=await remove(file,...rest);
+        if(boundary==='after-retirement' && path.dirname(String(file))===path.join(p.home,'leases') && path.basename(String(file)).startsWith('reserve-')) process.exit(73);
+        return result;
+      };
+      await perform({cwd:p.repo,env:p.env,now:()=>now,t3:{sendThread:async()=>{await append(marker,'sent\\n');return {threadId:'th1'};}}},action,run);
+      process.exit(74);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([s.p, s.run, feedback(), NOW, boundary, marker])], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(child.status, 73, child.stderr);
+    const held = await leasesOf(s.p);
+    assert.equal(held.some((l) => l.threadId === 'th1'), true);
+    const acknowledged = unitOf(await readState(s.p.repo), 'a').state === 'running';
+    assert.equal(acknowledged || held.some((l) => l.startPending), true, 'no gap between intent and durable feedback acknowledgement');
+    await s.act(feedback());
+    assert.equal(s.t3.calls.filter(([kind]) => kind === 'send').length, 0);
+    assert.equal(await fs.readFile(marker, 'utf8'), 'sent\n');
+  });
+}
+
 test('feedback followed by drop keeps its new run clock against a previous terminal observation', async (t) => {
   const s = await setup(t, [unitSpec('a')]);
   await awaitingFeedback(s);
@@ -469,13 +504,14 @@ test('feedback followed by drop keeps its new run clock against a previous termi
     return { threadId: 'th1', status: 'queued' };
   } } };
   await perform(fx, feedback(), s.run);
-  const [held] = await leasesOf(s.p);
+  const held = (await leasesOf(s.p)).find((l) => l.threadId === 'th1');
   assert.equal(held.abandoned, true);
   assert.equal(held.runStartedAt, NOW + 10);
   await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW } });
-  assert.equal((await leasesOf(s.p)).length, 1);
+  assert.equal((await leasesOf(s.p)).length, 2);
   await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW + 11 } });
-  assert.deepEqual(await leasesOf(s.p), []);
+  assert.equal((await leasesOf(s.p)).length, 1);
+  assert.equal((await leasesOf(s.p))[0].startPending, true, 'unacknowledged operation intent remains held');
 });
 
 test('missing-thread tick actions retain the running lease when applied in the same poll', async (t) => {

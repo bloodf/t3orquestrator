@@ -253,9 +253,9 @@ test('ask: runtime errors escalate and preserve any successfully started thread 
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^escalate: no decision \(an archive of plan p1 was interrupted; [^\n]*\)\n$/);
   const kept = await leases(p);
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].threadId, 'ask-th');
-  assert.equal(kept[0].abandoned, true);
+  assert.equal(kept.length, 2);
+  assert.equal(kept.some((l) => l.startPending), true);
+  assert.equal(kept.find((l) => l.threadId === 'ask-th').abandoned, true);
   assert.equal((await readJson(path.join(p.home, 'registry.json'))).models['pb::m4'].failures, 0);
   assert.equal((await orq(['ask', '--show'], p, {}, { stdin: '' })).code, 0); // still frozen, still no failed run
 });
