@@ -10,6 +10,8 @@ Abandoned gate scratch is preserved until a host can verify termination of its f
 
 Generated installs, builds and test data therefore need explicit ownership and verified dead readers before a separate cleanup action can remove them. Do not force prune retained worktrees to obtain space. Package stores and build outputs are separate storage classes. pnpm still installs from its store; compatible gate dependency clones remain private. A failed clone removes its own partial destination.
 
+For a bounded read-only inventory, use `orq storage usage <absolute owned roots...> --json`. Supply only quiescent paths whose ownership you know. It does not discover projects or follow symlink entries; paths with symlink ancestors are refused. Entry/time limits produce an explicit incomplete result and exit 4. Hardlinked content is counted once across the supplied roots. Allocated bytes are an upper bound because shared CoW extents cannot be deduplicated; actual reclaim remains unknown. This diagnostic is not an atomic snapshot, admission proof or deletion authorization.
+
 ## Hold new allocation when capacity is unknown
 
 Required storage readings fail closed. Storage and pressure holds stop new unit and final gates. Existing gates can drain. Hysteresis releases strictly above its stated boundary. One machine lock serializes low-disk maintenance starts. Docker pruning is off unless `MAINT_DOCKER=1` is explicitly supplied.
