@@ -596,3 +596,59 @@ for budget in (True,0,limits.bytes-1,2**41+1):
   refuses(lambda:f.make(backing_budget_bytes=budget),'invalid reserved image backing budget')
 `);
 });
+
+test('waits for positive asynchronous detach and retains held or unknown association', () => {
+  python(String.raw`
+class Deferred(Ops):
+ def associations(self, identity):
+  calls.append(identity)
+  return ['/dev/loop9'] if len(calls)<3 else []
+calls=[];sleeps=[];tick=[100.0]
+def clock():
+ tick[0]+=.01
+ return tick[0]
+with patch.object(m['time'],'monotonic',clock),patch.object(m['time'],'sleep',sleeps.append):
+ Deferred().wait_detached('retained-image')
+assert calls==['retained-image']*3 and sleeps==[.02,.02]
+class Held(Ops):
+ def associations(self, identity):
+  calls.append(identity)
+  return ['/dev/loop9']
+calls=[];tick=[100.0]
+def expired():
+ tick[0]+=1
+ return tick[0]
+with patch.object(m['time'],'monotonic',expired),patch.object(m['time'],'sleep',sleeps.append):
+ refuses(lambda:Held().wait_detached('retained-image'),'image remains attached')
+assert len(calls)<=3
+class Unknown(Ops):
+ def associations(self, identity):raise OSError('unreadable kernel association')
+refuses(lambda:Unknown().wait_detached('retained-image'),'unreadable kernel association')
+`);
+});
+
+test('teardown waits for the kernel to remove the final deferred loop association', () => {
+  python(String.raw`
+with fixture() as f, mounted(f) as job, ExitStack() as stack:
+ cleanup_patches(f,stack)
+ f.deferred=True
+ original=f.ops.associations
+ close=os.close
+ scans=[]
+ f.loop_was_closed=False
+ def closing(fd):
+  if fd==job.loop_fd:f.loop_was_closed=True
+  close(fd)
+ def associations(identity):
+  if f.loop_was_closed:
+   scans.append(identity)
+   if len(scans)==2:f.attached=False
+  return original(identity)
+ stack.enter_context(patch.object(os,'close',closing))
+ stack.enter_context(patch.object(f.ops,'associations',associations))
+ job.drain()
+ job.teardown()
+ assert job.detached and not f.attached and len(scans)==2
+ assert os.path.exists(f.image)
+`);
+});

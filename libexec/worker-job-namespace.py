@@ -18,6 +18,7 @@ import re
 import stat
 import struct
 import sys
+import time
 
 
 def _local(name, filename):
@@ -102,6 +103,16 @@ class NativeOperations:
                 finally:
                     os.close(fd)
         return found
+
+    def wait_detached(self, identity):
+        # LOOP_CLR_FD may queue destruction after the final reference closes.
+        deadline = time.monotonic() + 2
+        for _ in range(101):
+            if not self.associations(identity):
+                return
+            require(time.monotonic() < deadline, 'image remains attached; retained')
+            time.sleep(.02)
+        raise native.Invalid('image remains attached; retained')
 
     def superblock(self, fd):
         data = os.pread(fd, 1024, 1024)
@@ -304,6 +315,6 @@ class NamespaceImageJob(native.NamespaceJob):
                 require(after == dict(before, flags=4), 'loop deferred detach identity uncertain; retained')
             os.close(self.loop_fd)
             self.loop_fd = None
-            require(not self.ops.associations(self.image_identity), 'image remains attached; retained')
+            self.ops.wait_detached(self.image_identity)
             self.detached = True
         self.handles.close()
