@@ -318,7 +318,7 @@ class _Pin:
         after, runtime_after, period_after = self._manager()
         self._ancestry()
         _require(self._io.kernel("/proc/self/cgroup") == "0::" + self._path
-                 and self._io.kernel("/proc/self/mountinfo", 100000) == mountinfo,
+                 and self._io.kernel("/proc/self/mountinfo", MOUNTINFO_MAX_BYTES) == mountinfo,
                  "current cgroup membership or mount changed")
         _require(observed == {name: self._io.read_at(fd, name, 4096) for name in names},
                  "effective cgroup limits or events changed")
