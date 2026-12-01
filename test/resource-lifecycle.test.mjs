@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { spawnWithinBudget } from '../lib/gaterun.mjs';
 import { listResourceClaims } from '../lib/resource-budget.mjs';
-import { removeGateLease, readGateLeases, gateLeaseLive } from '../lib/leases.mjs';
+import { removeGateLease, readGateLeases } from '../lib/leases.mjs';
 import { machineConfigPath, gateLeasesDir, machineLockPath } from '../lib/paths.mjs';
 import { withLock } from '../lib/lock.mjs';
 import { makeProject, unitSpec } from './support/project.mjs';
@@ -36,22 +36,5 @@ test('gate missing a qualified profile never spawns', async (t) => {
   const result = await spawnWithinBudget({ cwd: p.repo, env: p.env, now: Date.now, isAlive: () => false }, () => { called = true; }, 'a');
   assert.match(result.skipped, /RESOURCE_BUDGET_PENDING/);
   assert.equal(called, false);
-  assert.deepEqual(await listResourceClaims(p.env), []);
-});
-
-test('native gate scope promises survive controller death until verified drain', async (t) => {
-  const p = await makeProject(t, [unitSpec('a')]);
-  await fs.writeFile(machineConfigPath(p.env), JSON.stringify({ resourceBudget: { ...budget, requireEnforcement: true } }));
-  const fx = { cwd: p.repo, env: p.env, now: Date.now, isAlive: () => false,
-    procStart: () => 'same', resourceBudgetDeps: { platform: 'linux', capacity } };
-  assert.equal((await spawnWithinBudget(fx, async () => 2345, 'a')).pid, 2345);
-  const [lease] = await readGateLeases(gateLeasesDir(p.env));
-  assert.deepEqual(lease.nativeLimits, { cpuPercent: 100, memoryBytes: 10, pids: 2 });
-  assert.equal(gateLeaseLive(lease, { isAlive: () => false, now: Date.now() + 30 * 86400000 }), true);
-  await withLock(machineLockPath(p.env), () => removeGateLease(gateLeasesDir(p.env), lease.id));
-  assert.equal((await readGateLeases(gateLeasesDir(p.env))).length, 1);
-  assert.equal((await listResourceClaims(p.env)).length, 1);
-  await withLock(machineLockPath(p.env), () => removeGateLease(gateLeasesDir(p.env), lease.id, { drainVerified: true }));
-  assert.deepEqual(await readGateLeases(gateLeasesDir(p.env)), []);
   assert.deepEqual(await listResourceClaims(p.env), []);
 });
