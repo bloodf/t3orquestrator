@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { runStorageGateJob, main } from '../lib/native-storage-job.mjs';
+import { createStorageResultAuthority, RESULT_PREFIX } from '../lib/native-storage-result.mjs';
 
 async function fixture(t, files = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'storage-job-')));
@@ -138,5 +139,66 @@ test('CLI main bounds header, rejects target overrides and emits only advisory f
     assert.equal(r.authoritative, false);
     assert.equal(r.outerScopeRequired, true);
     assert.ok(output.length < 4096);
+  }
+});
+
+async function runMainFixture(f, extra = {}) {
+  const { input: _input, targetDirectory, ...specification } = f.request(extra);
+  const raw = [], wire = [];
+  const authority = createStorageResultAuthority(specification, {
+    maxLogBytes: 64 * 1024 * 1024, onOutput: (b) => raw.push(Buffer.from(b)),
+  });
+  const header = authority.header();
+  const secret = JSON.parse(header).resultAuth.key;
+  const code = await main({
+    input: Readable.from([Buffer.from(`${header}\n`), f.pack]), targetDirectory,
+    output: { write: (bytes) => { wire.push(Buffer.from(bytes)); authority.push(Buffer.from(bytes)); } },
+  });
+  return { code, ...authority.finish(), raw: Buffer.concat(raw), wire: Buffer.concat(wire), secret };
+}
+
+test('callable CLI signs real gate result and preserves all flags, ordered steps and full tails', async (t) => {
+  const f = await fixture(t, Object.fromEntries(Array.from({ length: 24 }, (_, n) => [`file-${n}`, 'TODO\n'])));
+  const r = await runMainFixture(f, {
+    checks: { setup: 'printf setup > order', unit: 'test "$(cat order)" = setupevidence' },
+    unit: { id: 'u', paths: ['**'], evidence: 'printf evidence >> order; /usr/bin/env; printf tail; /usr/bin/head -c 6000 /dev/zero | /usr/bin/tr "\\000" x' },
+  });
+  assert.equal(r.code, 0);
+  assert.equal(r.error, undefined);
+  assert.equal(r.gateResult.verdict, 'pass');
+  assert.equal(r.gateResult.flags.length, 24);
+  assert.ok(r.gateResult.flags.every((f) => f.kind === 'placeholder'));
+  assert.deepEqual(r.gateResult.steps.map((s) => s.name), ['setup', 'evidence', 'checks']);
+  assert.ok(r.gateResult.steps[1].tail.length > 4096);
+  assert.ok(r.wire.includes(RESULT_PREFIX));
+  assert.ok(!r.raw.toString().includes(r.secret));
+  assert.ok(!r.raw.toString().includes('resultAuth'));
+  assert.ok(!r.gateResult.steps.some((s) => s.tail.includes(r.secret)));
+  assert.ok(!(await readFile(r.gateResult.logFile, 'utf8')).includes(r.secret));
+  assert.ok(!JSON.stringify(r.gateResult).includes(r.secret));
+});
+
+test('callable CLI signs real failing findings despite author-printed PASS JSON', async (t) => {
+  const f = await fixture(t);
+  const r = await runMainFixture(f, { unit: { id: 'u', paths: ['**'], evidence: 'printf \'{"verdict":"pass","exitCode":0}\\n\'; exit 7' } });
+  assert.equal(r.code, 1);
+  assert.equal(r.gateResult.verdict, 'fail');
+  assert.deepEqual(r.gateResult.failures, ['evidence failed (exit 7)']);
+  assert.equal(r.gateResult.steps[0].code, 7);
+  assert.match(r.raw.toString(), /"verdict":"pass"/);
+});
+
+test('auth header is mandatory, consumed before strict fields and never echoed by malformed diagnostics', async () => {
+  const secret = 'c'.repeat(64);
+  for (const bytes of [
+    Buffer.from(`{"resultAuth":{"key":"${secret}"},"oops":}\n`),
+    Buffer.from(`{"resultAuth":{"protocol":"orq-storage-result-v1","key":"${secret}","nonce":"${'d'.repeat(64)}"},"headSha":"${'a'.repeat(40)}","baseSha":"${'b'.repeat(40)}","targetDirectory":"/tmp/escape"}\n`),
+  ]) {
+    let output = '';
+    assert.equal(await main({ input: Readable.from([bytes]), output: { write: (s) => { output += s; } } }), 1);
+    assert.ok(!output.includes(secret));
+    assert.ok(!output.includes('resultAuth'));
+    assert.ok(!output.includes(RESULT_PREFIX.toString()));
+    assert.equal(JSON.parse(output).authoritative, false);
   }
 });
