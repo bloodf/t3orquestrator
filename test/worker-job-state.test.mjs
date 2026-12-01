@@ -300,6 +300,74 @@ refused(authority, 'incomplete-transaction')
 assert sorted(os.listdir(root)) == ['ledger.json', 'ledger.lock', 'ledger.pending']
 `));
 
+test('failed directory sync after replacement blocks reservation replay and reopened recovery', () => fixture(String.raw`
+with authority() as a:
+    fsync, replace = m.os.fsync, m.os.replace
+    replaced = False
+    def rename(*args, **kwargs):
+        global replaced
+        replace(*args, **kwargs); replaced = True
+    def sync(fd):
+        if replaced and stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError('directory sync unavailable')
+        fsync(fd)
+    m.os.fsync, m.os.replace = sync, rename
+    try:
+        refused(lambda: reserve(a), 'directory sync unavailable')
+        assert json.loads(raw())['allocations'][0]['requestKey'] == 'one'
+        assert not (root / 'ledger.pending').exists()
+        refused(lambda: reserve(a), 'directory sync unavailable')
+        refused(lambda: a.recover('uid:fixture', 'one'), 'directory sync unavailable')
+        refused(authority, 'directory sync unavailable')
+    finally:
+        m.os.fsync, m.os.replace = fsync, replace
+with authority() as a:
+    events = []
+    def successful_sync(fd):
+        fsync(fd); events.append('directory' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+    m.os.fsync = successful_sync
+    try:
+        assert reserve(a) == a.recover('uid:fixture', 'one')
+        assert events == ['file', 'directory', 'file', 'directory']
+    finally:
+        m.os.fsync = fsync
+`));
+
+test('failed lifecycle directory sync never makes arm consume or fence recoverable before a barrier', () => fixture(String.raw`
+for transition in ('arm', 'consume', 'fence'):
+    write('ledger.json', EMPTY)
+    with authority() as a:
+        r = reserve(a)
+        if transition in ('consume', 'fence'):
+            a.arm(r)
+        fsync, replace = m.os.fsync, m.os.replace
+        replaced = False
+        def rename(*args, **kwargs):
+            global replaced
+            replace(*args, **kwargs); replaced = True
+        def sync(fd):
+            if replaced and stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError('directory sync unavailable')
+            fsync(fd)
+        m.os.fsync, m.os.replace = sync, rename
+        try:
+            operation = {'arm': lambda: a.arm(r), 'consume': lambda: a.consume_launch(r, I),
+                         'fence': lambda: a.fence(r)}[transition]
+            refused(operation, 'directory sync unavailable')
+            snapshot = json.loads(raw())['allocations'][0]
+            assert (snapshot['fenced'] if transition == 'fence' else snapshot['permit'] ==
+                    ('spent' if transition == 'consume' else 'armed'))
+            refused(lambda: a.recover('uid:fixture', 'one'), 'directory sync unavailable')
+            refused(authority, 'directory sync unavailable')
+            refused(operation, 'directory sync unavailable')
+        finally:
+            m.os.fsync, m.os.replace = fsync, replace
+    with authority() as a:
+        assert a.recover('uid:fixture', 'one') == snapshot
+        if transition in ('consume', 'fence'):
+            refused(lambda: a.arm(r))
+`));
+
 test('atomic replace and directory fsync precede consumption return', () => fixture(String.raw`
 with authority() as a:
     r = reserve(a); a.arm(r)
@@ -316,7 +384,7 @@ with authority() as a:
         events.append('returned')
     finally:
         m.os.fsync, m.os.replace = fsync, replace
-    assert events == ['file-sync', 'replace', 'directory-sync', 'returned'], events
+    assert events == ['file-sync', 'directory-sync', 'file-sync', 'replace', 'directory-sync', 'returned'], events
     assert json.loads(raw())['allocations'][0]['identity'] == I
     assert result['permit'] == 'spent' and 'runnable' not in result
 `));
@@ -326,12 +394,16 @@ with authority() as a:
     r = reserve(a); a.arm(r)
 code = '''
 import stat
-fsync = m.os.fsync
+fsync, replace = m.os.fsync, m.os.replace
+replaced = False
+def rename(*args, **kwargs):
+    global replaced
+    replace(*args, **kwargs); replaced = True
 def sync(fd):
     fsync(fd)
-    if stat.S_ISDIR(os.fstat(fd).st_mode):
+    if replaced and stat.S_ISDIR(os.fstat(fd).st_mode):
         os._exit(74)
-m.os.fsync = sync
+m.os.fsync, m.os.replace = sync, rename
 a.consume_launch(a.recover('uid:fixture', 'one'), json.loads(sys.argv[3]))
 '''
 result(child(code, json.dumps(I)), 74)

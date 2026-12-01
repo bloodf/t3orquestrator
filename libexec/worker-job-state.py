@@ -277,6 +277,10 @@ class Authority:
             require(len(raw) <= MAX_LEDGER, "ledger-full")
             ledger = validate(decode(raw))
             self._check_bytes(ledger, len(raw))
+            # A prior replace may be visible after its directory sync failed.
+            # Replays must establish durability before granting any snapshot.
+            os.fsync(fd)
+            os.fsync(self.directory)
             return ledger
         finally:
             os.close(fd)
