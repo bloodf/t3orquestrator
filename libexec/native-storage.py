@@ -34,23 +34,23 @@ INSTALLED_HELPER = "/usr/local/libexec/orq/native-storage.py"
 INTERPRETER = "/usr/bin/python3"
 PROFILE_DIRECTORY = "/etc/orq/native-storage/profiles"
 VOLUME_DIRECTORIES = (
-    "/work", "/home/gate", "/cache", "/tmp", "/var/tmp", "/run",
+    "/work", "/work/home", "/cache", "/tmp", "/var/tmp", "/run",
     "/out", "/dev/shm",
 )
 ENVIRONMENT = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
-    "HOME": "/home/gate",
+    "HOME": "/work/home",
     "TMPDIR": "/tmp", "TMP": "/tmp", "TEMP": "/tmp",
-    "XDG_CACHE_HOME": "/cache", "XDG_CONFIG_HOME": "/home/gate/.config",
-    "XDG_DATA_HOME": "/home/gate/.local/share", "XDG_RUNTIME_DIR": "/run/gate",
-    "NPM_CONFIG_CACHE": "/cache/npm", "NPM_CONFIG_USERCONFIG": "/home/gate/.npmrc",
-    "NPM_CONFIG_GLOBALCONFIG": "/home/gate/.npmrc",
-    "PNPM_HOME": "/home/gate/.local/share/pnpm",
-    "npm_config_store_dir": "/cache/pnpm", "BUN_INSTALL": "/home/gate/.bun",
+    "XDG_CACHE_HOME": "/cache", "XDG_CONFIG_HOME": "/work/home/.config",
+    "XDG_DATA_HOME": "/work/home/.local/share", "XDG_RUNTIME_DIR": "/run/gate",
+    "NPM_CONFIG_CACHE": "/cache/npm", "NPM_CONFIG_USERCONFIG": "/work/home/.npmrc",
+    "NPM_CONFIG_GLOBALCONFIG": "/work/home/.npmrc",
+    "PNPM_HOME": "/work/home/.local/share/pnpm",
+    "npm_config_store_dir": "/cache/pnpm", "BUN_INSTALL": "/work/home/.bun",
     "BUN_INSTALL_CACHE_DIR": "/cache/bun", "GOCACHE": "/cache/go-build",
-    "GOMODCACHE": "/cache/go-mod", "GOPATH": "/home/gate/go",
-    "CARGO_HOME": "/cache/cargo", "RUSTUP_HOME": "/home/gate/.rustup",
-    "PIP_CACHE_DIR": "/cache/pip", "PYTHONUSERBASE": "/home/gate/.local",
+    "GOMODCACHE": "/cache/go-mod", "GOPATH": "/work/home/go",
+    "CARGO_HOME": "/cache/cargo", "RUSTUP_HOME": "/work/home/.rustup",
+    "PIP_CACHE_DIR": "/cache/pip", "PYTHONUSERBASE": "/work/home/.local",
     "PYTHONPYCACHEPREFIX": "/cache/pycache", "GRADLE_USER_HOME": "/cache/gradle",
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null",
 }

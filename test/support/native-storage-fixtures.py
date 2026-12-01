@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix='orq-storage-offline-') as state:
                 job.mount()
             finally:
                 os.umask(previous_umask)
-            for relative in ['/home', '/home/gate', '/var', '/var/tmp', '/dev', '/dev/shm', '/usr']:
+            for relative in ['/work', '/work/home', '/var', '/var/tmp', '/dev', '/dev/shm', '/usr']:
                 assert stat.S_IMODE(real_stat(job.root + relative).st_mode) == 0o755, relative
             assert stat.S_IMODE(real_stat(state).st_mode) == 0o700
             assert len({real_stat(job.root + p).st_dev for p in m['VOLUME_DIRECTORIES']}) == 1

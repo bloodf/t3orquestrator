@@ -45,7 +45,7 @@ test('native storage plan declares one executable whole-job volume without proof
   assert.deepEqual(response.volume, {
     count: 1, filesystem: 'tmpfs', lifetime: 'whole-job-including-import-and-setup',
     requestedBytes: 8388608, requestedInodes: 64, requiredOptions: ['nodev', 'nosuid', 'exec'],
-    directories: ['/work', '/home/gate', '/cache', '/tmp', '/var/tmp', '/run', '/out', '/dev/shm'],
+    directories: ['/work', '/work/home', '/cache', '/tmp', '/var/tmp', '/run', '/out', '/dev/shm'],
     gitDirectory: '/work/.git',
     limitsMeaning: 'allocated-data-and-filesystem-inodes-not-logical-file-lengths',
   });
@@ -63,7 +63,7 @@ test('native storage plan fixes internal caches and discards inherited environme
   const { response } = invoke();
   assert.equal(response.environment.inherit, false);
   const env = response.environment.values;
-  assert.equal(env.HOME, '/home/gate');
+  assert.equal(env.HOME, '/work/home');
   assert.equal(env.TMPDIR, '/tmp');
   assert.equal(env.XDG_RUNTIME_DIR, '/run/gate');
   assert.equal(env.NPM_CONFIG_CACHE, '/cache/npm');
@@ -228,7 +228,7 @@ import tempfile, pathlib, shutil
 root = tempfile.mkdtemp()
 original = os.umask(0o077)
 try:
- for relative in ['/home/gate', '/var/tmp', '/dev/shm', '/opt/tool']:
+ for relative in ['/work/home', '/var/tmp', '/dev/shm', '/opt/tool']:
   module['volume_directory'](root, relative)
   current = pathlib.Path(root)
   for part in relative.strip('/').split('/'):
