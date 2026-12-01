@@ -46,7 +46,11 @@ Workers run focused evidence. Unit gates independently check immutable committed
 
 Output tails, attempt logs and baseline comparisons have byte limits. Baseline parsing also bounds line length, distinct diagnostics and reading time. Incomplete comparisons cannot excuse a failure. Reporting has a collector-observed deadline, and incomplete failure evidence is retained within its budget.
 
-Structured deduplication of overlapping checks, complete artifact input identities and ecosystem-specific validation profiles still need qualification. Do not infer equivalent checks from similar shell commands. Do not reuse an old whole-head verdict for a changed candidate.
+Project JSON may opt in to `checks.reuse` descriptors. Each descriptor names an `id`, `scope` of `unit` or `full`, the exact configured `command`, absolute `toolchain` paths, and `inputs` starting with `"."`. Additional required relative inputs may name installs or generated files. The declarations `complete: true`, `deterministic: true`, `readOnly: true` and `relocatable: true` are required. They assert that the command has no network, clock, undeclared mutable external input, required downstream output, or absolute-checkout-path dependence. Arbitrary shell commands cannot be proven to satisfy this contract automatically. Leave them uncached.
+
+Reuse fingerprints the complete checkout including ignored and untracked files, exact commit and tree, runtime and declared toolchain bytes, effective environment digest, Git configuration and gate configuration. Symlinks, missing inputs, deleted tracked files and snapshot limits disable reuse. Failed, timed-out or incomplete checks cannot publish a reusable PASS. Only independently executed checks populate these receipts; worker evidence still executes. Unit and full scopes remain distinct. No environment values are persisted in receipts. The CLI configuration allowlist does not expose this option; configure project JSON explicitly.
+
+This conservatively reuses one proven-equivalent command. It does not deduplicate overlapping coverage or infer equivalence between similar shell commands. Ecosystem-specific validation profiles still need qualification. Never reuse an old whole-head verdict for a changed candidate.
 
 ## Conditions before product restart
 
