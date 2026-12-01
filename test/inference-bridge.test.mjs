@@ -18,7 +18,7 @@ async function* chunks(bytes, size = 1) { for (let i = 0; i < bytes.length; i +=
 function fixture(options = {}) {
   const records = [], output = [], calls = [];
   const ledger = options.ledger ?? {
-    async admit(r) { records.push(r); return { admitted: true }; },
+    async admit(r) { records.push(r); return { admitted: true, dispatchAuthorized: true, replay: false }; },
     async record(r) { records.push(r); },
   };
   const upstream = options.upstream ?? (async (call) => {
@@ -111,7 +111,7 @@ test('admission failure never dispatches; binding and terminal journal failures 
   for (const stage of ['admitted', 'bound', 'terminal']) {
     let dispatched = 0;
     const f = fixture({ ledger: {
-      async admit() { if (stage === 'admitted') throw new Error('SECRET admission'); return { admitted: true }; },
+      async admit() { if (stage === 'admitted') throw new Error('SECRET admission'); return { admitted: true, dispatchAuthorized: true, replay: false }; },
       async record(r) { if (r.state === stage) throw new Error('SECRET journal'); },
     }, upstream: async () => { dispatched++; return { responseId: 'resp_1', model: 'gpt-6.1-sol', body: chunks(wire(created(), terminal())) }; } });
     await assert.rejects(() => f.run(), (e) => !e.message.includes('SECRET'));
@@ -265,4 +265,15 @@ test('invalid cancellation signals cannot leak errors or consume admission capac
     assert.equal(f.records.length, 0);
     assert.equal((await f.run()).status, 'completed');
   }
+});
+
+test('replayed admission cannot dispatch another upstream request', async () => {
+  const f = fixture({ ledger: {
+    async admit() { return { admitted: true, replay: true, dispatchAuthorized: false }; },
+    async record() {},
+  } });
+  await refuses(() => f.run(), 'admission');
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.output.length, 0);
+  assert.equal(f.bridge.snapshot().unresolved, 1);
 });
