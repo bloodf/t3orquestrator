@@ -54,7 +54,7 @@ def _require(ok, message):
 
 def _name(name):
     _require(type(name) is str and len(name) <= 255 and name not in ('.', '..')
-             and re.fullmatch(r'[A-Za-z0-9_.@+,\-]+', name) is not None,
+             and re.fullmatch(r'[A-Za-z0-9_.@+,$\-]+', name) is not None,
              'unsafe path component')
 
 

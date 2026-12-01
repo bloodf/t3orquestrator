@@ -98,6 +98,23 @@ with fixture() as f:
 `);
 });
 
+test('copies literal dollar-sign package filenames without interpretation', () => {
+  python(String.raw`
+with fixture() as f:
+    name='client/$_StatsigGlobal.js'
+    data=b'literal package source'
+    (f.src/name).write_bytes(data)
+    files=dict(f.files, **{name:data})
+    obs=seal(str(f.src),str(f.parent),'release',pinned(files),f.limits,expected_uid=uid)
+    assert obs.files==3 and obs.manifest_sha256==pinned(files).sha256
+    assert (f.parent/'release'/name).read_bytes()==data
+    assert (f.src/name).read_bytes()==data
+    assert sorted(p.name for p in (f.parent/'release/client').iterdir())==['$_StatsigGlobal.js','index.js']
+    os.chmod(f.parent/'release',0o700)
+    os.chmod(f.parent/'release/client',0o700)
+`);
+});
+
 test('rejects symlinks, special files, hardlinks and unsafe names without following them', () => {
   python(String.raw`
 for kind in ('symlink','fifo','hardlink','unsafe'):
