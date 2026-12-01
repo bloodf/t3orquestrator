@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readHostResourceCapacity, resourceExecutionStatus } from '../lib/resource-host.mjs';
+import { readHostResourceCapacity, readBoundedResourceText, resourceExecutionStatus } from '../lib/resource-host.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
 function fixture(overrides = {}) {
   const files = {
@@ -33,6 +36,32 @@ function fixture(overrides = {}) {
 
 test('Linux snapshots account for ancestor limits even when the leaf is unlimited', async () => {
   assert.deepEqual(await readHostResourceCapacity(fixture()), { cpu: 2, ramBytes: 300, pids: 20 });
+});
+
+test('kernel process-limit padding preserves the exact numeric limits', async () => {
+  const deps = fixture({ '/proc/self/limits': 'Max processes             800                  1000                 processes \t\nMax open files            1024                 4096                 files\n' });
+  assert.deepEqual(await readHostResourceCapacity(deps), { cpu: 2, ramBytes: 300, pids: 20 });
+});
+
+test('a complete large kernel mount table still identifies the unique cgroup mount', async () => {
+  const ordinary = '42 23 0:27 / /ordinary-mount rw - tmpfs tmpfs rw\n';
+  const mountinfo = ordinary.repeat(5000) + '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+  assert.ok(Buffer.byteLength(mountinfo) > 65536);
+  assert.deepEqual(await readHostResourceCapacity(fixture({ '/proc/self/mountinfo': mountinfo })), { cpu: 2, ramBytes: 300, pids: 20 });
+});
+
+test('native resource reads enforce byte bounds and reject malformed text before parsing', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'resource-reader-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'reading');
+  await fs.writeFile(file, Buffer.alloc(65, 120));
+  await assert.rejects(readBoundedResourceText(file, 64), /oversized/);
+  assert.equal((await readBoundedResourceText(file, 65)).length, 65);
+  await fs.writeFile(file, Buffer.from([0xff]));
+  await assert.rejects(readBoundedResourceText(file, 64));
+  for (const bound of [0, -1, 1.5, 1048577]) await assert.rejects(readBoundedResourceText(file, bound), TypeError);
+  await assert.rejects(readHostResourceCapacity(fixture({ '/proc/self/mountinfo': 'x'.repeat(1048577) })), /oversized/);
+  await assert.rejects(readHostResourceCapacity(fixture({ '/proc/self/limits': 'Max processes\n800 1000 processes' })), /Max processes/);
 });
 
 test('OS limits and real-UID limit conservatively bound tasks, independent of configured pool caps', async () => {
