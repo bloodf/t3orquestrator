@@ -247,6 +247,24 @@ def observe_backend(binary_path, *, _io=None):
         while True:
             try:
                 status, body = request('/.well-known/t3/environment')
+                if status == 503:
+                    # T3 listens before migrations/command readiness complete.
+                    # Only its exact startup envelope is retryable, never auth,
+                    # redirects, arbitrary failures, or a successful verdict.
+                    try:
+                        startup = json.loads(body)
+                    except (ValueError, UnicodeError):
+                        raise BackendObservationError('descriptor-http-failed') from None
+                    _require(type(startup) is dict and set(startup) == {'status', 'migration'}
+                             and startup['status'] == 'starting', 'descriptor-http-failed')
+                    migration = startup['migration']
+                    _require(migration is None or
+                             (type(migration) is dict and set(migration) == {'current', 'total'}
+                              and type(migration['current']) is int and type(migration['total']) is int
+                              and 0 <= migration['current'] <= migration['total']
+                              and migration['total'] > 0), 'descriptor-http-failed')
+                    io_.sleep(min(1, max(0, deadline - io_.clock())))
+                    continue
                 break
             except ConnectionRefusedError:
                 alive()

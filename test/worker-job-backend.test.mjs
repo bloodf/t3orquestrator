@@ -67,6 +67,8 @@ class FakeIO:
         self.runtime_missing = False
         self.stubborn = False
         self.refusals = 0
+        self.starting = 0
+        self.migration = None
     def path(self, name):
         return MappedPath(str(self.root) + name)
     def clock(self): return self.now
@@ -111,6 +113,9 @@ class FakeIO:
             if isinstance(value,Exception): raise value
             return value
         if path=='/.well-known/t3/environment':
+            if self.starting:
+                self.starting-=1
+                return 503,json.dumps(dict(status='starting',migration=self.migration)).encode()
             return 200,json.dumps(dict(environmentId=ID,orchestrationProtocolVersion=2)).encode()
         assert path=='/api/projects'
         if token is None: return 401,b'secret-negative-body'
@@ -402,5 +407,30 @@ for suffix in (b'\n\n\n',b' ',b'\r\n',b'\nsecret'):
     with case() as f:
         f.token_output=TOKEN.rstrip(b'\n')+suffix
         refuses(f,'malformed-auth-token')
+`);
+});
+
+
+test('only the fixed startup 503 envelope can wait within the original deadline', () => {
+  python(String.raw`
+for migration in (None,dict(current=1,total=2)):
+    with case() as f:
+        f.starting=2; f.migration=migration
+        assert run(f)['authenticatedStatus']==200
+        assert f.now==2
+        assert sum(path=='/.well-known/t3/environment' for path,_,_ in f.requests)==3
+for code,body in ((401,b'{}'),(302,b'{}'),(500,b'{}'),(503,b'{}'),
+                  (503,b'{"status":"ready","migration":null}'),
+                  (503,b'{"status":"starting","migration":{"current":true,"total":2}}'),
+                  (503,b'{"status":"starting","migration":{"current":3,"total":2}}'),
+                  (503,b'{"status":"starting","migration":null,"extra":"secret"}')):
+    with case() as f:
+        f.responses[('/.well-known/t3/environment',False)]=(code,body)
+        refuses(f,'descriptor-http-failed')
+        assert f.now==0
+with case() as f:
+    f.starting=100
+    refuses(f,'observation-deadline')
+    assert f.now==g['SECONDS']
 `);
 });
