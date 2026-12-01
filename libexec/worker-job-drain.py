@@ -5,6 +5,7 @@ FDs loses the observation; snapshots cannot recover a pin or release ownership.
 No CLI, retirement, capacity release, source-volume or backend readiness API.
 """
 import copy
+import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -191,26 +192,32 @@ class _Observer:
             self._pin.close()
         self._authority.close()
 
+    @contextlib.contextmanager
+    def _locked_record(self):
+        """Internal composition point; the caller keeps this lock through effects."""
+        _require(not self._failed and self._pid == os.getpid(), 'pin unavailable')
+        with state.Authority(self._root, expected_uid=self._uid) as current:
+            with current.locked():
+                _require(kernel._identity(os.fstat(current.directory)) == self._authority_id
+                         and self._lock_identity(current) == self._lock_id,
+                         'authority replaced')
+                record = current.recover(self._caller, self._key)
+                _require({k: v for k, v in record.items() if k != 'fenced'} == self._record,
+                         'authority generation or record changed')
+                _require(record['fenced'] is True, 'authority not fenced')
+                yield current, record
+
     def observe_fenced(self):
         evidence = {'retainedOwnership': True}
         try:
-            _require(not self._failed and self._pid == os.getpid(), 'pin unavailable')
             # Reopen the protected path: the retained authority FD alone cannot
             # detect a replaced authority directory or lifecycle lock.
-            with state.Authority(self._root, expected_uid=self._uid) as current:
-                with current.locked():
-                    _require(kernel._identity(os.fstat(current.directory)) == self._authority_id
-                             and self._lock_identity(current) == self._lock_id,
-                             'authority replaced')
-                    record = current.recover(self._caller, self._key)
-                    _require({k: v for k, v in record.items() if k != 'fenced'} == self._record,
-                             'authority generation or record changed')
-                    _require(record['fenced'] is True, 'authority not fenced')
-                    result, proof = self._pin.observe()
-                    evidence.update({'proof': proof, 'identity': copy.deepcopy(record['identity']),
-                                     'allocationId': record['allocationId'],
-                                     'generation': record['generation']})
-                    return {'state': result, 'evidence': evidence, 'retainedOwnership': True}
+            with self._locked_record() as (_, record):
+                result, proof = self._pin.observe()
+                evidence.update({'proof': proof, 'identity': copy.deepcopy(record['identity']),
+                                 'allocationId': record['allocationId'],
+                                 'generation': record['generation']})
+                return {'state': result, 'evidence': evidence, 'retainedOwnership': True}
         except Exception as error:
             # An observed gap cannot later become a recovered-pin receipt.
             if str(error) != 'authority not fenced':
