@@ -14,6 +14,8 @@ import json
 import pathlib
 import pwd
 import signal
+import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -214,7 +216,7 @@ def installed():
     require(os.path.realpath(sys.executable) == os.path.realpath(INTERPRETER), "fixed-interpreter-required")
 
 
-def validate_fds():
+def validate_fds(peer_uid=None):
     for name in os.listdir("/proc/self/fd"):
         fd = int(name)
         try:
@@ -223,9 +225,21 @@ def validate_fds():
             if error.errno == errno.EBADF:
                 continue
             raise
-        require(fd <= 2 and (stat.S_ISFIFO(info.st_mode) or stat.S_ISCHR(info.st_mode)
-                            and info.st_rdev == os.makedev(1, 3)),
-                "only stdin/stdout/stderr pipes or null are allowed")
+        require(fd <= 2, "unexpected inherited descriptor")
+        if stat.S_ISSOCK(info.st_mode):
+            require(peer_uid is not None, "stdio socket needs authenticated caller")
+            # Node implements subprocess pipes as anonymous Unix socketpairs.
+            # Named, listening, network and foreign-credential sockets stay forbidden.
+            with socket.socket(fileno=os.dup(fd)) as endpoint:
+                require(endpoint.family == socket.AF_UNIX and endpoint.type == socket.SOCK_STREAM
+                        and not endpoint.getsockname() and not endpoint.getpeername()
+                        and endpoint.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 0,
+                        "stdio socket is not an anonymous connected stream")
+                credentials = endpoint.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                require(struct.unpack("3i", credentials)[1] == peer_uid, "stdio peer is not the caller")
+        else:
+            require(stat.S_ISFIFO(info.st_mode) or stat.S_ISCHR(info.st_mode)
+                    and info.st_rdev == os.makedev(1, 3), "stdio is not a pipe or null")
 
 
 def load_json_fd(fd, maximum=MAX_REQUEST_BYTES):
@@ -591,8 +605,8 @@ def namespace_entry(state):
 def run(request):
     validate_request(request)
     installed()
-    validate_fds()
     uid, gid = caller()
+    validate_fds(uid)
     profile = load_profile(request["runtimeProfile"], uid)
     for key in ("bytes", "inodes"):
         require(request["storage"][key] <= profile["max" + key.capitalize()], "storage exceeds profile")

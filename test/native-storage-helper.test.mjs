@@ -261,3 +261,26 @@ try:
 finally: shutil.rmtree(state)
 `);
 });
+
+test('Node anonymous stdio socketpairs require caller credentials and reject service sockets', () => {
+  injectedPython(`
+import struct, socket
+from unittest.mock import patch, MagicMock
+f = module['validate_fds']; g=f.__globals__
+for bad in ['none', 'named-local', 'named-peer', 'listener', 'network', 'wrong-uid', 'extra-fd']:
+ endpoint=MagicMock();endpoint.__enter__.return_value=endpoint
+ endpoint.family=socket.AF_INET if bad=='network' else socket.AF_UNIX
+ endpoint.type=socket.SOCK_STREAM
+ endpoint.getsockname.return_value='/tmp/named' if bad=='named-local' else ''
+ endpoint.getpeername.return_value='/run/service.sock' if bad=='named-peer' else ''
+ def option(level, name, *args):
+  if args:return struct.pack('3i',123,999 if bad=='wrong-uid' else 1000,1000)
+  return 1 if bad=='listener' else 0
+ endpoint.getsockopt.side_effect=option
+ with patch.object(g['os'],'listdir',lambda p:['3'] if bad=='extra-fd' else ['1']), patch.object(g['os'],'fstat',lambda fd:SimpleNamespace(st_mode=stat.S_IFSOCK)), patch.object(g['os'],'dup',lambda fd:99), patch.object(g['socket'],'socket',lambda **kw:endpoint), patch.object(g['socket'],'SO_PEERCRED',17,create=True):
+  if bad=='none':f(1000)
+  else:
+   try:f(1000);raise AssertionError('unsafe socket accepted: '+bad)
+   except module['Invalid']:pass
+`);
+});
