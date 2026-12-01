@@ -454,7 +454,7 @@ test('sync: simultaneous path aliases admit exactly one initial controller', asy
   assert.equal(record.generation, 1);
 });
 
-test('sync: the same thread on another recorded host needs explicit ownership transfer', async (t) => {
+test('sync: a foreign controller cannot be taken over without distributed ownership proof', async (t) => {
   const { readController, saveController, controllerFence } = await import('../lib/controller.mjs');
   const s = await setup();
   t.after(() => fs.rm(s.root, { recursive: true, force: true }));
@@ -463,6 +463,10 @@ test('sync: the same thread on another recorded host needs explicit ownership tr
   await saveController(s.cwd, { ...first, host: 'another-host' });
   assert.equal(await controllerFence(s.cwd, first.threadId), 'controller belongs to another host');
   assert.equal((await orq(['sync'], s, { stdin: capsFixture })).code, 4);
-  assert.equal((await orq(['sync', '--controller-from', first.threadId], s, { stdin: capsFixture })).code, 0);
-  assert.equal((await readController(s.cwd)).generation, first.generation + 1);
+  for (const args of [['sync', '--controller-from', first.threadId], ['sync', '--controller-from', first.threadId, '--resume-controller']]) {
+    const refused = await orq(args, s, { stdin: capsFixture });
+    assert.equal(refused.code, 4);
+    assert.match(refused.err, /cross-host controller transfer is unsupported/);
+    assert.deepEqual(await readController(s.cwd), { ...first, host: 'another-host' });
+  }
 });

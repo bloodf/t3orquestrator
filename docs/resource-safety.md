@@ -38,7 +38,7 @@ Publication holds the project lock through network commands and merge confirmati
 
 Confirm host thread and process termination separately before releasing uncertain claims or deleting owned output. A repeated stop preserves the generation and source. Resume or ownership takeover must be explicit through `orq sync` flags. Never resume product work merely because a tooling suite passes.
 
-Controller authority is local to a shared checkout. Separate copies on different machines are not a distributed consensus system. Duplicate local watchdog aliases refuse action. An uncertain watchdog start retains its durable intent and blocks replacement until its outcome is reconciled. Cross-host send-then-drop is not a supported transfer protocol. Leave work queued when exclusive ownership cannot be proved.
+Controller authority is local to a shared checkout. Separate copies on different machines are not a distributed consensus system. `sync` refuses a controller recorded on another host even with `--controller-from` and `--resume-controller`. Those flags cannot prove that the source host released authority or drained its jobs. Keep cross-host controller transfer disabled until an external authority can acknowledge exclusive ownership. Do not edit controller records to bypass this refusal. Duplicate local watchdog aliases refuse action. An uncertain watchdog start retains its durable intent and blocks replacement until its outcome is reconciled. Cross-host send-then-drop is not a supported transfer protocol. Leave work queued when exclusive ownership cannot be proved.
 
 ## Keep validation useful and bounded
 
