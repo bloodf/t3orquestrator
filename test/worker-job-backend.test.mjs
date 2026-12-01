@@ -390,3 +390,17 @@ with case() as f:
     assert [p.pid for p in f.processes]==[9002,9001]
 `);
 });
+
+
+test('local token framing permits the formatter and console line feeds only', () => {
+  python(String.raw`
+for suffix in (b'',b'\n',b'\n\n'):
+    with case() as f:
+        f.token_output=TOKEN.rstrip(b'\n')+suffix
+        assert run(f)['authenticatedStatus']==200
+for suffix in (b'\n\n\n',b' ',b'\r\n',b'\nsecret'):
+    with case() as f:
+        f.token_output=TOKEN.rstrip(b'\n')+suffix
+        refuses(f,'malformed-auth-token')
+`);
+});

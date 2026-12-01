@@ -230,7 +230,9 @@ def observe_backend(binary_path, *, _io=None):
                 break
             io_.sleep(.02)
         _require(issuer.wait(timeout=1) == 0, 'auth-command-failed')
-        _require(len(raw_token) <= MAX_TOKEN and re.fullmatch(rb'[A-Za-z0-9_.~+/-]{16,4095}\n?', raw_token),
+        # The CLI formatter and Console.log may each append one LF.
+        # Accept only that bounded framing, never general whitespace or lines.
+        _require(len(raw_token) <= MAX_TOKEN and re.fullmatch(rb'[A-Za-z0-9_.~+/-]{16,4095}\n{0,2}', raw_token),
                  'malformed-auth-token')
         token = raw_token.decode('ascii').strip()
         server = spawn(['serve', '--base-dir', BASE, '--host', '127.0.0.1', '--port', str(PORT)])
