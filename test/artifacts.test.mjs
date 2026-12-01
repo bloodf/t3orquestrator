@@ -141,7 +141,7 @@ test('a reader cannot enter during asynchronous verification or disposal', async
   const removalPromise = dispose(f, { verifyScope: async (r) => { started(); await wait; return attestation(r); } });
   await entered;
   assert.throws(() => acquireArtifactReader(f.repo, f.dir, f.identity.id), { code: 'EEXIST' });
-  assert.throws(() => reserveGateArtifact(f.repo, f.dir, SHA), { code: 'EEXIST' });
+  assert.throws(() => reserveGateArtifact(f.repo, f.dir, SHA), /previous allocation is unresolved/);
   release();
   assert.deepEqual(await removalPromise, { removed: true });
 });
@@ -309,4 +309,13 @@ test('a fresh controller cannot trust a disposed file without host reconciliatio
   assert.equal(child.status, 4);
   assert.match(child.stderr, /previous allocation is unresolved/);
   assert.equal(readGateArtifact(f.repo, f.dir).state.phase, 'disposed');
+});
+
+test('removing writable allocation records cannot reset controller ownership', (t) => {
+  const f = allocated(t);
+  fs.renameSync(f.dir, `${f.dir}-live`);
+  const slot = slotOf(f);
+  fs.renameSync(slot, `${slot}-hidden`);
+  assert.throws(() => reserveGateArtifact(f.repo, f.dir, SHA), /previous allocation is unresolved/);
+  assert.equal(fs.existsSync(`${f.dir}-live`), true);
 });
