@@ -558,3 +558,41 @@ with tempfile.TemporaryDirectory() as root:
         refuses(lambda:Ops().fresh(root),'unsafe lost+found')
 `);
 });
+
+test('extent metadata may vary only within explicit reserved backing bytes', () => {
+  python(String.raw`
+for mounted in (False, True):
+ with fixture() as f:
+  job=f.make(backing_budget_bytes=limits.bytes+4096)
+  base=os.fstat
+  def allocated(fd):
+   info=base(fd)
+   if not stat.S_ISREG(info.st_mode): return info
+   values={k:getattr(info,k) for k in ('st_mode','st_uid','st_dev','st_ino','st_nlink','st_size','st_blocks','st_rdev')}
+   values['st_blocks']+=growth//512
+   return SimpleNamespace(**values)
+  job.mount_issued=mounted
+  with patch.object(os,'fstat',allocated):
+   growth=4096
+   job._image()
+   growth=8192
+   refuses(job._image,'physical backing exceeds reserved budget')
+   growth=-512
+   refuses(job._image,'physical backing is not fully reserved')
+  assert job.image_identity==f.identity
+with fixture() as f:
+ job=f.make()
+ base=os.fstat
+ def allocated(fd):
+  info=base(fd)
+  if not stat.S_ISREG(info.st_mode):return info
+  values={k:getattr(info,k) for k in ('st_mode','st_uid','st_dev','st_ino','st_nlink','st_size','st_blocks','st_rdev')}
+  values['st_blocks']+=8
+  return SimpleNamespace(**values)
+ with patch.object(os,'fstat',allocated):
+  refuses(job._image,'physical backing exceeds reserved budget')
+for budget in (True,0,limits.bytes-1,2**41+1):
+ with fixture() as f:
+  refuses(lambda:f.make(backing_budget_bytes=budget),'invalid reserved image backing budget')
+`);
+});

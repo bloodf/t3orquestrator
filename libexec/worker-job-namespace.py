@@ -8,6 +8,7 @@ operations is trusted in-process test injection, never a request/config field.
 """
 
 from contextlib import ExitStack
+from dataclasses import replace
 import errno
 import fcntl
 import importlib.util
@@ -146,12 +147,19 @@ class NamespaceImageJob(native.NamespaceJob):
     A failure is never permission to release allocation or remove source data.
     """
 
-    def __init__(self, state, record, trusted_root, allocation_id, limits, identity, *, operations=None):
+    def __init__(self, state, record, trusted_root, allocation_id, limits, identity, *,
+                 backing_budget_bytes=None, operations=None):
         super().__init__(state, record)
         self.ops = NativeOperations() if operations is None else operations
         self.ops.authority()
         self.image_root, self.allocation_id = trusted_root, allocation_id
         self.limits, self.image_identity = limits, identity
+        # Extent metadata can change st_blocks without changing file identity.
+        # This is an already-reserved observation ceiling, not a host quota.
+        self.backing_budget_bytes = identity.physical_bytes if backing_budget_bytes is None else backing_budget_bytes
+        require(type(self.backing_budget_bytes) is int
+                and limits.bytes <= identity.physical_bytes <= self.backing_budget_bytes <= 2**41,
+                'invalid reserved image backing budget')
         self.loop = self.loop_fd = None
         self.drained = self.unmounted = self.detached = False
         self.attempted = self.backing_verified = self.mount_issued = False
@@ -187,17 +195,22 @@ class NamespaceImageJob(native.NamespaceJob):
         if not self.mount_issued or self.unmounted:
             observed = images._observe(self.image_fd, self.image_root_fd, self.image_name,
                                        self.allocation_id, self.limits, self.ops.expected_uid)
-            require(observed == self.image_identity, 'retained image identity/readback changed')
+            require(observed.physical_bytes <= self.backing_budget_bytes,
+                    'physical backing exceeds reserved budget; retained')
+            require(replace(observed, physical_bytes=self.image_identity.physical_bytes) == self.image_identity,
+                    'retained image identity/readback changed')
             return
         # ext4 sets INCOMPAT_RECOVER while its journal is mounted. Geometry,
         # UUID and all other admitted feature bits must remain unchanged.
         info = images._file(self.image_fd, self.image_root_fd, self.image_name, self.ops.expected_uid)
         images._backing(info, self.limits)
+        require(info.st_blocks * 512 <= self.backing_budget_bytes,
+                'physical backing exceeds reserved budget; retained')
         root = os.fstat(self.image_root_fd)
         identity = self.image_identity
-        require((root.st_dev, root.st_ino, info.st_dev, info.st_ino, info.st_size, info.st_blocks * 512) ==
+        require((root.st_dev, root.st_ino, info.st_dev, info.st_ino, info.st_size) ==
                 (identity.root_dev, identity.root_ino, identity.image_dev, identity.image_ino,
-                 identity.image_bytes, identity.physical_bytes), 'mounted image identity changed; retained')
+                 identity.image_bytes), 'mounted image identity changed; retained')
         data = os.pread(self.image_fd, 1024, 1024)
         require(len(data) == 1024, 'short mounted image superblock; retained')
         for start, end in ((0,8),(20,28),(32,36),(40,44),(56,58),(76,80),(88,96),(100,120),(336,340)):
