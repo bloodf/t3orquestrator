@@ -107,11 +107,17 @@ protect_init() {
   _me=$(id -u)
   # paths any process holds (open files, cwd, memory maps), made real
   if [ -d /proc/self ]; then
-    find /proc -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null | while IFS= read -r p; do
+    # A refused/failed process census is unknown, never an empty busy set.
+    find /proc -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' > "$PROTECT_WORK/processes" 2> "$PROTECT_WORK/keep.err" || return 1
+    if ! grep -qxF "/proc/$$" "$PROTECT_WORK/processes"; then
+      echo 'process census omitted the cleanup process' > "$PROTECT_WORK/keep.err"
+      return 1
+    fi
+    while IFS= read -r p; do
       find "$p/fd" -mindepth 1 -maxdepth 1 -type l -exec readlink {} + 2>/dev/null
       readlink "$p/cwd" 2>/dev/null
       awk '{print $6}' "$p/maps" 2>/dev/null
-    done | grep '^/' | sort -u > "$PROTECT_WORK/busy"
+    done < "$PROTECT_WORK/processes" | grep '^/' | sort -u > "$PROTECT_WORK/busy"
   else
     lsof -n -u "$_me" -F n 2>/dev/null | sed -n 's/^n//p' | grep '^/' | sort -u > "$PROTECT_WORK/busy"
   fi

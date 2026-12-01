@@ -13,7 +13,10 @@ import { writeGateLease, writeLease } from '../lib/leases.mjs';
 const KIT = fileURLToPath(new URL('..', import.meta.url));
 const NOW = 1_800_000_000_000;
 const tmp = (t) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orq-maint-')));
+  // Cleanup override fixtures must live under the system-temp allowlist, even
+  // when other suites need a protected TMPDIR under the user's home.
+  const tempRoot = process.platform === 'linux' ? '/tmp' : os.tmpdir();
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'orq-maint-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -596,4 +599,20 @@ test('simultaneous low-disk polls start exactly one maintenance executor', async
   const results = await Promise.all(Array.from({ length: 8 }, () => startCleanup(ctx, { spawnClean: () => { starts += 1; } })));
   assert.equal(starts, 1);
   assert.equal(results.filter(Boolean).length, 1);
+});
+
+
+test('Linux cleanup refuses a failed process census instead of deleting held or old files', { skip: process.platform !== 'linux' }, (t) => {
+  const w = world(t);
+  const bin = path.join(w.dir, 'census-bin');
+  fs.mkdirSync(bin);
+  const finder = path.join(bin, 'find');
+  fs.writeFileSync(finder, '#!/bin/sh\n[ "$1" = /proc ] && { echo "proc census refused" >&2; exit 2; }\nexec /usr/bin/find "$@"\n');
+  fs.chmodSync(finder, 0o755);
+  for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
+    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /nothing deleted: the paths to keep could not be learned.*proc census refused/);
+    assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
+  }
 });

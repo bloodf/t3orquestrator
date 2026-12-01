@@ -124,6 +124,9 @@ def case():
         (root/'work').mkdir(mode=0o700)
         binary=root/BINARY[1:]
         binary.parent.mkdir(parents=True)
+        # Explicit trusted-runtime modes, independent of the host's umask.
+        for ancestor in (root/'var', root/'var/lib'):
+            ancestor.chmod(0o755)
         binary.write_bytes(b'INERT: never executable code')
         binary.chmod(0o555)
         for p in (binary.parent,binary.parent.parent): p.chmod(0o555)
