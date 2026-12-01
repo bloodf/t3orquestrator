@@ -12,7 +12,7 @@ const invocationId = 'a'.repeat(32);
 const helper = fileURLToPath(new URL('../lib/native-scope-child.mjs', import.meta.url));
 function fixture({ badMemory = false, populated = false, missing = false, removed = false,
   identityChanges = false, onRead } = {}) {
-  let killed = false, resident;
+  let killed = false, resident, runtime = '0s';
   const calls = [];
   const unit = 'orq-native-test.scope';
   const group = `/user.slice/user-1000.slice/user@1000.service/app.slice/${unit}`;
@@ -23,12 +23,13 @@ function fixture({ badMemory = false, populated = false, missing = false, remove
       async membership(pid) { assert.equal(pid, resident.pid); return `0::${group}`; },
       spawn(executable, args, options) {
         calls.push({ executable, args, options });
+        runtime = args.find((value) => value.startsWith('--property=RuntimeMaxSec=')).split('=').at(-1);
         resident = spawn(process.execPath, [helper], { ...options, detached: true });
         return resident;
       },
       async execute(executable, args) {
         calls.push({ executable, args });
-        if (args.includes('show')) return { stdout: `Id=${unit}\nInvocationID=${invocationId}\nControlGroup=${group}\nActiveState=active\nSubState=running\nMemoryMax=67108864\nMemorySwapMax=0\nTasksMax=16\nCPUQuotaPerSecUSec=250ms\n` };
+        if (args.includes('show')) return { stdout: `Id=${unit}\nInvocationID=${invocationId}\nControlGroup=${group}\nActiveState=active\nSubState=running\nMemoryMax=67108864\nMemorySwapMax=0\nTasksMax=16\nCPUQuotaPerSecUSec=250ms\nRuntimeMaxUSec=${runtime}\nKillSignal=9\nKillMode=control-group\n` };
         if (args.includes('kill')) {
           killed = true;
           try { process.kill(-resident.pid, 'SIGKILL'); } catch {}
@@ -158,6 +159,39 @@ test('swap must be disabled before any payload release', async () => {
   assert.equal(result.scope.limitsVerified, false);
   assert.equal(result.output, '');
   assert.ok(f.calls[0].args.includes('--property=MemorySwapMax=0'));
+});
+
+test('scope identity persistence completes before payload release and failures refuse execution', async () => {
+  const f = fixture();
+  let saved;
+  const result = await runNativeScope('printf persisted', { ...options, io: f.io,
+    onScope: async (scope) => {
+      assert.equal(scope.runtimeMaxMs, 3000);
+      assert.equal(scope.limitsVerified, true);
+      assert.equal(scope.invocationId, invocationId);
+      saved = structuredClone(scope);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } });
+  assert.equal(result.code, 0);
+  assert.deepEqual(saved, result.scope);
+  assert.equal(result.output, 'persisted');
+  const failed = await runNativeScope('printf MUST_NOT_RUN', { ...options, io: fixture().io,
+    onScope: async () => { throw new Error('disk write failed'); } });
+  assert.equal(failed.code, 125);
+  assert.equal(failed.output, '');
+  assert.equal(failed.drain.verified, true);
+});
+
+test('missing systemd-owned runtime limit refuses payload', async () => {
+  const f = fixture();
+  const execute = f.io.execute;
+  f.io.execute = async (...args) => {
+    const result = await execute(...args);
+    return { ...result, stdout: result.stdout.replace(/RuntimeMaxUSec=\d+s/, 'RuntimeMaxUSec=infinity') };
+  };
+  const result = await runNativeScope('printf MUST_NOT_RUN', { ...options, io: f.io });
+  assert.equal(result.error, 'native-scope-limits-failed');
+  assert.equal(result.output, '');
 });
 
 test('timeout kills the entire scope and still requires drain', async () => {
