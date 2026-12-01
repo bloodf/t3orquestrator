@@ -223,6 +223,89 @@ test('native storage lifecycle, real stage wiring and failure boundaries work of
   assert.match(result.stdout, /offline execution checks passed/);
 });
 
+test('namespace backing keeps the fixed tmpfs command and exact readback guards', () => {
+  injectedPython(`
+from unittest.mock import patch
+job = module['NamespaceJob']('/unused', {})
+storage = {'bytes': 8388608, 'inodes': 64}
+entry = {'fs': 'tmpfs', 'options': {'nodev', 'nosuid', 'rw'}}
+usage = SimpleNamespace(f_blocks=2048, f_frsize=4096, f_files=64)
+commands = []
+with patch.dict(job.mount_backing.__globals__, command=commands.append):
+ job.mount_backing(storage)
+assert commands == [['/usr/bin/mount', '-t', 'tmpfs', '-o',
+ 'size=8388608,nr_inodes=64,mode=0755,nodev,nosuid,exec', 'orq-job', '/unused/root']]
+job.verify_backing(entry, usage, storage)
+for bad in [dict(entry, fs='ext4')] + [dict(entry, options=entry['options'] - {option}) for option in entry['options']] + [dict(entry, options=entry['options'] | {'noexec'})]:
+ try: job.verify_backing(bad, usage, storage)
+ except module['Invalid'] as error: assert str(error) == 'tmpfs mount options mismatch'
+ else: raise AssertionError('unsafe backing admitted')
+for bad in [SimpleNamespace(f_blocks=2047, f_frsize=4096, f_files=64),
+            SimpleNamespace(f_blocks=2049, f_frsize=4096, f_files=64),
+            SimpleNamespace(f_blocks=2048, f_frsize=4096, f_files=63),
+            SimpleNamespace(f_blocks=2048, f_frsize=4096, f_files=65)]:
+ try: job.verify_backing(entry, bad, storage)
+ except module['Invalid'] as error: assert str(error) == 'tmpfs byte/inode readback mismatch; bytes must be page aligned'
+ else: raise AssertionError('inexact backing limits admitted')
+`);
+});
+
+test('namespace backing overrides retain identity before verification and population', () => {
+  injectedPython(`
+from unittest.mock import patch
+class StopPopulation(Exception): pass
+class BackingJob(module['NamespaceJob']):
+ def mount_backing(self, storage):
+  assert storage is self.record['request']['storage']
+  assert self.bound == [] and self.pin is None and self.identity is None
+  events.append('mount')
+ def verify_backing(self, entry, usage, storage):
+  assert entry is backing and usage is readback
+  assert storage is self.record['request']['storage']
+  assert self.bound == [self.root] and self.pin == 42
+  assert self.identity == ('7', '0:1', 1, 2)
+  assert self.record['mountIdentity'] == ['7', '0:1', 1, 2]
+  events.append('verify')
+  if fail: raise module['Invalid']('injected backing failure')
+def mounted():
+ events.append('mounts')
+ return [backing] if 'mount' in events else []
+def populate(root, directory):
+ assert root == job.root and directory == module['VOLUME_DIRECTORIES'][0]
+ events.append('populate')
+ raise StopPopulation()
+for fail in [True, False]:
+ events = []
+ record = {'rootIdentity': [1, 2], 'request': {'storage': {'bytes': 8388608, 'inodes': 64}}}
+ job = BackingJob('/unused', record)
+ job.private_pid = True
+ backing = {'point': job.root, 'id': '7', 'device': '0:1'}
+ readback = SimpleNamespace()
+ def pin(*args):
+  assert job.bound == [job.root]
+  events.append('pin')
+  return 42
+ def journal(state, value):
+  assert state == job.state and value is record
+  assert job.pin == 42 and value['mountIdentity'] == ['7', '0:1', 1, 2]
+  events.append('journal')
+ g = job.mount.__globals__
+ with patch.dict(g, mounts=mounted, journal=journal, volume_directory=populate,
+                 command=lambda argv: (_ for _ in ()).throw(AssertionError('unexpected command'))), \
+      patch.object(os, 'getpid', lambda: 1), \
+      patch.object(os, 'stat', lambda *a, **k: SimpleNamespace(st_mode=stat.S_IFDIR, st_uid=0, st_dev=1, st_ino=2)), \
+      patch.object(os, 'open', pin), patch.object(os, 'statvfs', lambda path: readback):
+  try: job.mount()
+  except module['Invalid'] as error:
+   assert fail and str(error) == 'injected backing failure'
+  except StopPopulation: assert not fail
+  else: raise AssertionError('mount unexpectedly completed')
+ assert events == ['mounts', 'mount', 'pin', 'mounts', 'journal', 'verify'] + ([] if fail else ['populate'])
+ assert job.bound == [job.root] and job.pin == 42
+ assert job.identity == ('7', '0:1', 1, 2)
+`);
+});
+
 test('runtime profile loading refuses mutable, caller-owned and special descendants', () => {
   injectedPython(`
 from types import SimpleNamespace

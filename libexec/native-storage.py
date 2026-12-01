@@ -469,6 +469,17 @@ class NamespaceJob:
         require(all(not any(x.startswith(("shared:", "master:", "propagate_from:"))
                             for x in m["optional"]) for m in mounts()), "mount propagation not private")
 
+    def mount_backing(self, storage):
+        command(["/usr/bin/mount", "-t", "tmpfs", "-o",
+                 "size={bytes},nr_inodes={inodes},mode=0755,nodev,nosuid,exec".format(**storage),
+                 "orq-job", self.root])
+
+    def verify_backing(self, entry, usage, storage):
+        require(entry["fs"] == "tmpfs" and {"nodev", "nosuid", "rw"} <= entry["options"]
+                and "noexec" not in entry["options"], "tmpfs mount options mismatch")
+        require(usage.f_blocks * usage.f_frsize == storage["bytes"] and usage.f_files == storage["inodes"],
+                "tmpfs byte/inode readback mismatch; bytes must be page aligned")
+
     def mount(self):
         require(self.private_pid and os.getpid() == 1, "private PID namespace not established")
         original = os.stat(self.root, follow_symlinks=False)
@@ -477,9 +488,7 @@ class NamespaceJob:
         require(not any(m["point"] == self.root or m["point"].startswith(self.root + "/") for m in mounts()),
                 "initial root already contains mounts")
         storage = self.record["request"]["storage"]
-        command(["/usr/bin/mount", "-t", "tmpfs", "-o",
-                 "size={bytes},nr_inodes={inodes},mode=0755,nodev,nosuid,exec".format(**storage),
-                 "orq-job", self.root])
+        self.mount_backing(storage)
         self.bound.append(self.root)
         info = os.stat(self.root)
         self.pin = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -488,10 +497,7 @@ class NamespaceJob:
         self.record["mountIdentity"] = list(self.identity)
         journal(self.state, self.record)
         usage = os.statvfs(self.root)
-        require(entry["fs"] == "tmpfs" and {"nodev", "nosuid", "rw"} <= entry["options"]
-                and "noexec" not in entry["options"], "tmpfs mount options mismatch")
-        require(usage.f_blocks * usage.f_frsize == storage["bytes"] and usage.f_files == storage["inodes"],
-                "tmpfs byte/inode readback mismatch; bytes must be page aligned")
+        self.verify_backing(entry, usage, storage)
         for directory in VOLUME_DIRECTORIES + ("/run/gate", "/proc"):
             path = volume_directory(self.root, directory)
             if directory != "/proc":
