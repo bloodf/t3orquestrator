@@ -5,7 +5,7 @@ You are a worker started by `orq`. You do this work yourself, in this worktree, 
 ## Context
 - <file path to start from>
 - Decision: <a decision from the plan that applies here>
-- Code search: <native Gortex navigation for this checkout; the existing index or bounded text search if unavailable>
+- Code search: <Gortex CLI or native MCP navigation for this checkout; the existing index or bounded text search if unavailable>
 ## Do
 1. <step; numbered steps for the smallest models, otherwise delete this section>
 - Do not <thing>.

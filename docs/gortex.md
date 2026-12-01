@@ -1,8 +1,12 @@
 # Gortex with T3
 
-Use [Gortex](https://gortex.dev/) as a native MCP navigation server in the providers T3 already runs. Do not replace T3, fork its harness, add a credential proxy or run a separate backend for a worker. Gortex installation alone does not prove T3 loaded its tools. Verify the actual tool list and one bounded checkout read in a tooling thread before using it for product work.
+Use [Gortex](https://gortex.dev/) through its ordinary CLI in T3 command tools, or its native MCP server when the provider exposes it. Do not replace T3, fork its harness, add a credential proxy or run a separate backend for a worker. Gortex installation alone does not prove T3 loaded its tools. Verify the actual tool list and one bounded checkout read in a tooling thread before using it for product work.
 
 One daemon serves each host/user. Track a repository's primary Git checkout once and use linked-worktree views. Admit roots serially after checking available memory and disk. Do not track every stopped project in advance: the next daemon start would warm them all. Never index dependencies, build outputs or caches as project source.
+
+## Native CLI
+
+The installed executable is `~/.local/bin/gortex`, linked to the verified version. Use `gortex query symbol <name> --index /absolute/primary --limit 5 --format json` or `gortex call read_file --json '{"path":"/absolute/file","limit":20,"max_bytes":6000}'`. Both use the existing daemon. Do not write a wrapper or start a private index. A configured MCP server that is absent from T3 tools does not block this standard CLI route.
 
 ## Native registration
 
@@ -27,6 +31,6 @@ The read-only profile-inspection and tool-discovery helpers can also be advertis
 
 Global `~/.gortex/config.yaml` and operator `.gortex.yaml` have different schemas. The global config disables `agents.auto_refresh`, `mcp.allow_embedded` and embeddings, excludes `node_modules`, `.git`, build/dist/coverage and framework outputs, and sets a measured/reviewed daemon heap target. The operator config disables semantic enrichment, embeddings and reranking, uses one indexing worker, and bounds file size and bytes in flight. Pass its absolute path explicitly. A Go heap target is a soft limit, not an OS memory ceiling.
 
-Start and inspect the shared daemon with native `gortex daemon start --detach` and `gortex daemon status`. Use `gortex repos --json` for tracked roots. Plain `gortex status` may start a one-shot index; `daemon status --exact` scans the corpus. Use neither for routine health checks. `mcp --proxy` refuses a missing daemon instead of silently creating a private index.
+Start the shared daemon with the navigation-only `GORTEX_TOOLS`, `GORTEX_TOOLS_MODE`, `GORTEX_LSP_DISABLE` and `DO_NOT_TRACK` environment above, and the explicit operator config: `gortex --config /absolute/operator.yaml daemon start --detach`. Inspect it with `gortex daemon status`. Use `gortex repos --json` for tracked roots. Plain `gortex status` may start a one-shot index; `daemon status --exact` scans the corpus. Use neither for routine health checks. `mcp --proxy` refuses a missing daemon instead of silently creating a private index.
 
 Keep queries narrow, normally five results and a bounded read window. Check truncation, graph freshness and checkout identity. If native Gortex tools are unavailable or incomplete, report that fact and use the existing CodeGraph or bounded text search. Do not start duplicate persistent indexers or stop project work solely because navigation is unavailable. No token reduction is claimed until it is measured against an equivalent workflow.
