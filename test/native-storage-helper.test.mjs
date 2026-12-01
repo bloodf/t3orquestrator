@@ -198,3 +198,66 @@ test('native storage lifecycle, real stage wiring and failure boundaries work of
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /offline execution checks passed/);
 });
+
+test('runtime profile loading refuses mutable, caller-owned and special descendants', () => {
+  injectedPython(`
+from types import SimpleNamespace
+load = module['load_profile']
+g = load.__globals__
+profile = dict(callerUids=[1000], maxBytes=8388608, maxInodes=64, maxRuntimeSeconds=30, metadataBytes=1, runtimeMemoryBytes=1, runtimeRoots=['/usr'])
+g['load_json_fd'] = lambda fd: profile
+g['trusted_file'] = lambda path: 0
+g['trusted_directory'] = lambda path: None
+g['os'].walk = lambda *a, **k: [('/usr', ['tool'], ['node'])]
+Invalid = module['Invalid']
+for bad in [stat.S_IFDIR | 0o777, stat.S_IFREG | 0o664, stat.S_IFSOCK | 0o600, stat.S_IFIFO | 0o600]:
+ g['os'].lstat = lambda path: SimpleNamespace(st_uid=0, st_mode=bad if path == '/usr/tool' else stat.S_IFDIR | 0o755)
+ try: load('node22', 1000); raise AssertionError('mutable/special runtime admitted')
+ except Invalid: pass
+g['os'].lstat = lambda p: SimpleNamespace(st_uid=1000 if p == '/usr/tool' else 0, st_mode=stat.S_IFDIR | 0o755)
+try: load('node22', 1000); raise AssertionError('caller-owned runtime admitted')
+except Invalid: pass
+g['os'].lstat = lambda p: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644 if p == '/usr/node' else stat.S_IFDIR | 0o755)
+load('node22', 1000)
+`);
+});
+
+test('volume intermediate traversal survives the real restrictive state umask', () => {
+  injectedPython(`
+import tempfile, pathlib, shutil
+root = tempfile.mkdtemp()
+original = os.umask(0o077)
+try:
+ for relative in ['/home/gate', '/var/tmp', '/dev/shm', '/opt/tool']:
+  module['volume_directory'](root, relative)
+  current = pathlib.Path(root)
+  for part in relative.strip('/').split('/'):
+   current = current / part
+   assert stat.S_IMODE(current.stat().st_mode) == 0o755, str(current)
+ assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
+finally:
+ os.umask(original); shutil.rmtree(root)
+`);
+});
+
+test('large valid Unicode requests round-trip through the separate bounded journal', () => {
+  injectedPython(`
+import tempfile, pathlib, shutil, json
+request = {'protocol': module['PROTOCOL'], 'runtimeProfile': 'node22', 'storage': {'bytes': 8388608, 'inodes': 64}, 'job': {'argv': ['/usr/bin/node'] + ['\\u0800' * 4096] * 5}}
+assert len(json.dumps(request, ensure_ascii=False).encode()) < module['MAX_REQUEST_BYTES']
+module['validate_request'](request)
+record = {'request': request, 'profile': {'runtimeRoots': ['/usr']}, 'status': 'created', 'rootIdentity': [1, 2]}
+assert len(json.dumps(record).encode()) > module['MAX_REQUEST_BYTES']
+state = tempfile.mkdtemp()
+try:
+ module['journal'](state, record)
+ value = module['load_json_fd'](os.open(state + '/journal.json', os.O_RDONLY), module['MAX_JOURNAL_BYTES'])
+ assert value == record
+ before = pathlib.Path(state + '/journal.json').read_bytes()
+ try: module['journal'](state, {'oversized': 'x' * module['MAX_JOURNAL_BYTES']}); raise AssertionError('oversize journal accepted')
+ except module['Invalid']: pass
+ assert pathlib.Path(state + '/journal.json').read_bytes() == before
+ assert not pathlib.Path(state + '/journal.new').exists()
+finally: shutil.rmtree(state)
+`);
+});

@@ -157,7 +157,14 @@ with tempfile.TemporaryDirectory(prefix='orq-storage-offline-') as state:
         with patch.object(os, 'getpid', lambda: 1), patch.object(os, 'chown', lambda *args: None), patch.object(os, 'stat', fake_stat), \
              patch.object(os, 'statvfs', lambda _: SimpleNamespace(f_blocks=2048, f_frsize=4096, f_files=128)), \
              patch.object(os, 'readlink', lambda p: '1' if p == job.root + '/proc/self' else real_readlink(p)):
-            job.mount()
+            previous_umask = os.umask(0o077)
+            try:
+                job.mount()
+            finally:
+                os.umask(previous_umask)
+            for relative in ['/home', '/home/gate', '/var', '/var/tmp', '/dev', '/dev/shm', '/usr']:
+                assert stat.S_IMODE(real_stat(job.root + relative).st_mode) == 0o755, relative
+            assert stat.S_IMODE(real_stat(state).st_mode) == 0o700
             assert len({real_stat(job.root + p).st_dev for p in m['VOLUME_DIRECTORIES']}) == 1
             assert any('remount,bind,ro,nosuid,nodev' in cmd and cmd[-1].endswith('/nested') for cmd in commands)
             assert job.identity and job.pin is not None

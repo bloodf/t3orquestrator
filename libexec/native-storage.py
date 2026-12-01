@@ -25,6 +25,7 @@ import sys
 
 PROTOCOL = "orq-native-storage-v1"
 MAX_REQUEST_BYTES = 65536
+MAX_JOURNAL_BYTES = 262144
 MAX_INTEGER = (1 << 53) - 1
 INSTALLED_HELPER = "/usr/local/libexec/orq/native-storage.py"
 INTERPRETER = "/usr/bin/python3"
@@ -227,11 +228,27 @@ def validate_fds():
                 "only stdin/stdout/stderr pipes or null are allowed")
 
 
-def load_json_fd(fd):
+def load_json_fd(fd, maximum=MAX_REQUEST_BYTES):
     with os.fdopen(fd, "rb") as stream:
-        raw = stream.read(MAX_REQUEST_BYTES + 1)
-    require(len(raw) <= MAX_REQUEST_BYTES, "trusted JSON exceeds bound")
+        raw = stream.read(maximum + 1)
+    require(len(raw) <= maximum, "trusted JSON exceeds bound")
     return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def validate_runtime_tree(root, lstat=None, walk=None, now=None):
+    lstat, walk, now = lstat or os.lstat, walk or os.walk, now or time.monotonic
+    deadline = now() + 10
+    count = 0
+    for directory, directories, files in walk(root, followlinks=False,
+                                             onerror=lambda error: (_ for _ in ()).throw(error)):
+        for name in [directory] + [os.path.join(directory, n) for n in directories + files]:
+            info = lstat(name)
+            count += 1
+            require(count <= 1000000 and now() <= deadline, "runtime scan exceeds bound")
+            require(info.st_uid == 0, "runtime descendant is not root-owned")
+            require(stat.S_ISLNK(info.st_mode) or
+                    (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+                    and not info.st_mode & 0o022, "runtime descendant is mutable or special")
 
 
 def load_profile(name, uid):
@@ -249,10 +266,7 @@ def load_profile(name, uid):
         require(isinstance(root, str) and RUNTIME_PATH.fullmatch(root)
                 and all(x not in (".", "..") for x in root.split("/")), "runtime root outside allowlist")
         trusted_directory(root)
-        for directory, directories, files in os.walk(root, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)):
-            for name in directories + files:
-                require(not stat.S_ISSOCK(os.lstat(os.path.join(directory, name)).st_mode),
-                        "runtime root contains a control socket")
+        validate_runtime_tree(root)
     require(not any(a != b and b.startswith(a + "/") for a in roots for b in roots),
             "overlapping runtime roots")
     return profile
@@ -336,13 +350,20 @@ def mounts():
     return result
 
 
+def journal_bytes(value):
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    require(len(data) <= MAX_JOURNAL_BYTES, "lifecycle journal exceeds bound")
+    return data
+
+
 def journal(state, value):
     # State is helper-created mode 0700; atomic records are never workload data.
     path = os.path.join(state, "journal.json")
     temporary = os.path.join(state, "journal.new")
+    data = journal_bytes(value)
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump(value, stream)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
@@ -377,6 +398,17 @@ def drop_privileges(root, uid, gid):
         require(int(re.search(r"^" + key + r":\s*([0-9a-f]+)$", status, re.M)[1], 16) == 0,
                 "capabilities remain")
     require(os.getgroups() == [] and "NoNewPrivs:\t1" in status, "credential drop unverified")
+
+
+def volume_directory(root, relative):
+    current = root
+    for part in relative.strip("/").split("/"):
+        require(part not in ("", ".", ".."), "invalid volume directory")
+        current = os.path.join(current, part)
+        os.makedirs(current, mode=0o755, exist_ok=True)
+        require(stat.S_ISDIR(os.lstat(current).st_mode), "volume directory is not a directory")
+        os.chmod(current, 0o755)
+    return current
 
 
 class NamespaceJob:
@@ -421,8 +453,7 @@ class NamespaceJob:
         require(usage.f_blocks * usage.f_frsize == storage["bytes"] and usage.f_files == storage["inodes"],
                 "tmpfs byte/inode readback mismatch; bytes must be page aligned")
         for directory in VOLUME_DIRECTORIES + ("/run/gate", "/proc"):
-            path = self.root + directory
-            os.makedirs(path, mode=0o755, exist_ok=True)
+            path = volume_directory(self.root, directory)
             if directory != "/proc":
                 os.chown(path, self.record["uid"], self.record["gid"])
         for link, target in (("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"), ("lib64", "usr/lib64")):
@@ -431,7 +462,7 @@ class NamespaceJob:
                 os.symlink(target, self.root + "/" + link)
         for source in self.record["profile"]["runtimeRoots"]:
             target = self.root + source
-            os.makedirs(target, exist_ok=True)
+            volume_directory(self.root, source)
             command(["/usr/bin/mount", "--rbind", source, target])
             self.bound.append(target)
             nested = [m for m in mounts() if m["point"] == target or m["point"].startswith(target + "/")]
@@ -542,7 +573,7 @@ def namespace_entry(state):
     # entry cannot create a second namespace for the same root/state identity.
     claim = os.open(state + "/namespace.claim", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     os.close(claim)
-    record = load_json_fd(trusted_file(state + "/journal.json"))
+    record = load_json_fd(trusted_file(state + "/journal.json"), MAX_JOURNAL_BYTES)
     require(record["status"] == "created", "state not fresh")
     require(pwd.getpwuid(record["uid"]).pw_gid == record["gid"], "caller changed")
     operations = NamespaceJob(state, record)
@@ -566,6 +597,12 @@ def run(request):
     for key in ("bytes", "inodes"):
         require(request["storage"][key] <= profile["max" + key.capitalize()], "storage exceeds profile")
     observed_scope = scope(profile, request, uid, gid)
+    record = {"status": "created", "request": request, "profile": profile, "uid": uid, "gid": gid,
+              "scopeObserved": observed_scope, "bootId": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+              "hostPidNamespace": os.readlink("/proc/self/ns/pid"),
+              "hostMountNamespace": os.readlink("/proc/self/ns/mnt"), "rootIdentity": None}
+    # Reserve space for mount identity and final status before creating any state.
+    require(len(journal_bytes(record)) <= MAX_JOURNAL_BYTES - 4096, "lifecycle journal has no metadata headroom")
     os.environ.clear()
     os.environ.update(PRIVILEGED_ENV)
     os.umask(0o077)
@@ -579,11 +616,7 @@ def run(request):
     root = state + "/root"
     os.mkdir(root, 0o700)
     original = os.stat(root)
-    record = {"status": "created", "request": request, "profile": profile, "uid": uid, "gid": gid,
-              "scopeObserved": observed_scope, "bootId": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-              "hostPidNamespace": os.readlink("/proc/self/ns/pid"),
-              "hostMountNamespace": os.readlink("/proc/self/ns/mnt"),
-              "rootIdentity": [original.st_dev, original.st_ino]}
+    record["rootIdentity"] = [original.st_dev, original.st_ino]
     journal(state, record)
     # Independent lifetime enforcement belongs to the already proven outer
     # nativeScope deadline. Neither this process nor its child pins that proof.
@@ -591,7 +624,7 @@ def run(request):
                              INTERPRETER, "-I", "-B", INSTALLED_HELPER, "_namespace", state],
                             env=PRIVILEGED_ENV, close_fds=True,
                             timeout=profile["maxRuntimeSeconds"] + 30)
-    final = load_json_fd(trusted_file(state + "/journal.json"))
+    final = load_json_fd(trusted_file(state + "/journal.json"), MAX_JOURNAL_BYTES)
     require(final["status"] == "unmounted" and final["exitCode"] == result.returncode,
             "namespace result/teardown unverified; state retained")
     now = os.stat(root, follow_symlinks=False)
