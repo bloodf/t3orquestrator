@@ -39,7 +39,7 @@ test('an integrated unit: the worktrees of all its launches are removed, branche
   await writeLease(path.join(p.home, 'leases'), {
     threadId: 't-a-a3', project: p.repo, unit: 'a', instance: 'pa', model: 'm2', startedAt: 1, heartbeatAt: 1, blocked: false, abandoned: true,
   });
-  assert.equal(await removeUnitWorktrees({ cwd: p.repo, env: p.env, git }, 'a'), 3); // started; git itself refuses the dirty one
+  assert.equal(await removeUnitWorktrees({ cwd: p.repo, env: p.env, git }, 'a'), 2); // refused before starting removal
   await gone(first);
   await gone(second);
   await fs.stat(path.join(dirty, 'notes.txt'));

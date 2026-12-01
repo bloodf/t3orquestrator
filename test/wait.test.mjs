@@ -58,6 +58,8 @@ function simulator(p, scripts) {
     return ok({ threadId: t.id, projectId: 'p', runId: 'r' });
   };
   sim.sleep = async (ms) => {
+    // A detached child cannot enter admission until its parent's machine lock is released.
+    for (const gate of (sim.pendingGates ?? []).splice(0)) await gate();
     sim.polls.push(countActive(await listLeases(path.join(p.home, 'leases'))));
     sim.now += ms;
     for (const t of sim.threads.values()) {
@@ -93,6 +95,24 @@ function simulator(p, scripts) {
   return sim;
 }
 
+function queueGate(sim, { cwd, env, args }) {
+  (sim.pendingGates ??= []).push(async () => {
+    const errors = [];
+    // This simulator owns the in-process gate and uses only controlled, non-daemon fixture commands.
+    // Inject its scope authority; the native production path deliberately has no default verifier.
+    const verifyArtifactScope = ({ identity, state, challenge }) => ({
+      challenge, artifactId: identity.id, path: identity.path, commit: identity.commit,
+      owner: identity.owner, directory: state.directory,
+      readerIds: Object.keys(state.readers).sort(), scope: 'complete', terminated: true,
+    });
+    const code = await run(['gate-run', ...args], {
+      stdout: quiet, stderr: { write: (s) => errors.push(s) }, env, cwd, deps: { verifyArtifactScope },
+    });
+    assert.equal(code, 0, errors.join(''));
+  });
+  return process.pid;
+}
+
 async function orq(args, p, sim, extra = {}) {
   const out = [];
   const err = [];
@@ -102,12 +122,9 @@ async function orq(args, p, sim, extra = {}) {
     deps: {
       exec: sim.exec,
       readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }),
-      isAlive: () => false,
+      isAlive: (pid) => pid === process.pid && (sim.pendingGates?.length ?? 0) > 0,
       // run the gate in-process; the detached path is covered in effects.test.mjs
-      spawnGate: async ({ cwd, env, args: a }) => {
-        await run(['gate-run', ...a], { stdout: quiet, stderr: quiet, env, cwd });
-        return 999999;
-      },
+      spawnGate: async (o) => queueGate(sim, o),
       ...extra,
     },
   };
@@ -266,7 +283,9 @@ test('wait: a unit dropped while its launch is in flight leaves a note, not a cr
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, `done: 0 units integrated at ${p.baseSha.slice(0, 12)}; final checks none\n`
     + 'note: unit a was dropped while launching; thread th1 left running — interrupt it\n');
-  assert.deepEqual(await listLeases(path.join(p.home, 'leases')), []);
+  const [orphan] = await listLeases(path.join(p.home, 'leases'));
+  assert.equal(orphan.threadId, 'th1');
+  assert.equal(orphan.abandoned, true);
 });
 
 test('wait: feedback deferred by a full machine times out instead of idling, then is sent when a slot frees', async (t) => {
@@ -928,7 +947,7 @@ test('wait: an instance at its usage limit gets no launch, and the registry keep
 });
 
 for (const cleanup of [true, false]) {
-  test(`wait: ${cleanup ? 'cleans up the worktree of an integrated unit, salvaging its uncommitted work' : 'with cleanup false keeps the worktree of an integrated unit'}`, async (t) => {
+  test(`wait: ${cleanup ? 'preserves the uncommitted worktree of an integrated unit' : 'with cleanup false keeps the worktree of an integrated unit'}`, async (t) => {
     const p = await makeProject(t, [unitSpec('a')], { checks: { full: 'test -f a.txt' } });
     if (!cleanup) {
       const file = path.join(p.repo, '.orq', 'config.json');
@@ -945,9 +964,9 @@ for (const cleanup of [true, false]) {
     assert.equal(second.code, 0, second.err);
     const salvage = path.join(p.repo, '.orq', 'salvage');
     if (cleanup) {
-      assert.match(second.out, /\nnote: cleanup saved the uncommitted work of 1 removed worktrees under \.orq\/salvage\/\n/);
-      assert.equal(fsSync.existsSync(dir), false);
-      assert.equal(fsSync.readdirSync(salvage).length, 1);
+      assert.equal(fsSync.existsSync(dir), true);
+      assert.equal(await fs.readFile(path.join(dir, 'shared.txt'), 'utf8'), 'uncommitted\n');
+      assert.equal(fsSync.existsSync(salvage), false);
     } else {
       assert.doesNotMatch(second.out, /cleanup/);
       assert.equal(fsSync.existsSync(dir), true);
@@ -1108,4 +1127,60 @@ test('wait: a pending request that cannot be recorded as told is not told, and t
   const lines = r.out.trimEnd().split('\n');
   assert.equal(lines[0], 'timeout: 0 running, 1 blocked, 0 gating, 0 queued, 0 passed');
   assert.equal(lines.filter((l) => l.startsWith('note: pending requests and peers could not be checked')).length, 1);
+});
+
+
+test('wait: a failed admission probe holds launches and gates, reports once, and recovers', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['commit-complete']] });
+  let broken = true;
+  const deps = { readStorage: () => {
+    if (broken) throw new Error('statfs EIO');
+    return [{ path: '/tmp', bytesPct: 50, inodesPct: 50 }];
+  } };
+  const held = await orq(['wait', '--max-seconds', '40'], p, sim, deps);
+  assert.equal(held.code, 0, held.err);
+  assert.equal(sim.threads.size, 0);
+  assert.match(held.out, /waiting: 1 launches or checks wait for this machine: machine admission probe failed \(statfs EIO\)/);
+  assert.equal(held.out.split('note: machine admission probe failed').length - 1, 1);
+  broken = false;
+  const done = await orq(['wait'], p, sim, deps);
+  assert.match(done.out, /^done: 1 units integrated/);
+});
+
+test('wait: disk hold prevents new unit and final gates at their actual start boundaries', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['commit-complete']] });
+  let unitHold = true;
+  let finalHold = true;
+  const starts = [];
+  const deps = {
+    readStorage: (roots) => {
+      assert.ok(roots.includes(p.repo));
+      assert.ok(roots.includes(p.env.T3CODE_HOME));
+      const completed = [...sim.threads.values()].some((th) => th.status === 'completed');
+      const low = completed && (starts.length === 0 ? unitHold : finalHold);
+      return [{ path: '/tmp', bytesPct: low ? 3 : 50, inodesPct: 50 }];
+    },
+    spawnClean: () => {},
+    spawnGate: async ({ cwd, env, args }) => {
+      starts.push(args);
+      return queueGate(sim, { cwd, env, args });
+    },
+  };
+  const unitHeld = await orq(['wait', '--max-seconds', '40'], p, sim, deps);
+  assert.equal(unitHeld.code, 0, unitHeld.err);
+  assert.match(unitHeld.out, /waiting: 1 launches or checks wait for this machine: disk/);
+  assert.equal(starts.length, 0);
+  assert.equal(unitOf(await readState(p.repo), 'a').state, 'gating');
+  unitHold = false;
+  const finalHeld = await orq(['wait', '--max-seconds', '40'], p, sim, deps);
+  assert.equal(finalHeld.code, 0, finalHeld.err);
+  assert.match(finalHeld.out, /waiting: 1 launches or checks wait for this machine: disk/);
+  assert.equal(starts.length, 1);
+  assert.equal(unitOf(await readState(p.repo), 'a').state, 'integrated');
+  finalHold = false;
+  const done = await orq(['wait'], p, sim, deps);
+  assert.match(done.out, /^done: 1 units integrated/);
+  assert.equal(starts.length, 2);
 });

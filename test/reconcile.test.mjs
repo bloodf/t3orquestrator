@@ -46,7 +46,7 @@ test('adoptLaunches: keeps the lease run clock so an immediate refusal still cou
   assert.equal(unitOf(state, 'b').runStartedAt, NOW); // old leases without the field fall back to the event time
 });
 
-test('tendLeases: refreshes referenced leases, reaps orphans and stale reservations, leaves other projects alone', async (t) => {
+test('tendLeases: retains live or unknown threads, reaps stale reservations, leaves other projects alone', async (t) => {
   const s = await setup(t);
   await writeLease(s.dir, s.ahead('a'));
   await writeLease(s.dir, s.ahead('b'));
@@ -58,14 +58,14 @@ test('tendLeases: refreshes referenced leases, reaps orphans and stale reservati
   const state = await readState(s.p.repo);
   const r = await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'running' }, 'th-b': { id: 'th-b', status: 'running' } });
   assert.deepEqual(r, {
-    refreshed: ['th-a'], removed: ['reserve-1-a-a1', 'th-b'],
-    notes: ['note: unit b is no longer running; thread th-b left running — interrupt it'],
+    refreshed: ['th-a', 'th-b'], removed: ['reserve-1-a-a1'],
+    notes: [],
   });
   const after = await s.leases();
-  assert.deepEqual(after.map((l) => l.threadId), ['elsewhere', 'reserve-2-b-a1', 'th-a']);
+  assert.deepEqual(after.map((l) => l.threadId), ['elsewhere', 'reserve-2-b-a1', 'th-a', 'th-b']);
   assert.equal(after.find((l) => l.threadId === 'th-a').heartbeatAt, NOW);
   assert.equal(after.find((l) => l.threadId === 'elsewhere').heartbeatAt, NOW - MIN);
-  const ended = await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'failed' } });
+  const ended = await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'failed', updatedAt: NOW } });
   assert.deepEqual(ended.removed, ['th-a']);
 });
 
@@ -79,15 +79,15 @@ test('tendLeases: a review lease lives while its review is running and its threa
   await fs.writeFile(reviews, JSON.stringify({ reviews: [{ n: 1, threadId: 'rv1', status: 'running' }] }));
   assert.deepEqual((await tendLeases(s.fx, state, running)).removed, []);
   assert.equal((await s.leases())[0].heartbeatAt, NOW);
-  assert.deepEqual((await tendLeases(s.fx, state, { rv1: { id: 'rv1', status: 'completed' } })).removed, ['rv1']);
-  await writeLease(s.dir, { ...reviewLease(1), startedAt: NOW - 3 * MIN }); // unlisted past the grace period: gone
-  assert.deepEqual((await tendLeases(s.fx, state, {})).removed, ['rv1']);
+  assert.deepEqual((await tendLeases(s.fx, state, { rv1: { id: 'rv1', status: 'completed', updatedAt: NOW } })).removed, ['rv1']);
+  await writeLease(s.dir, { ...reviewLease(1), startedAt: NOW - 3 * MIN }); // missing telemetry does not prove termination
+  assert.deepEqual((await tendLeases(s.fx, state, {})).removed, []);
   await writeLease(s.dir, reviewLease(1));
   await fs.writeFile(reviews, JSON.stringify({ reviews: [{ n: 1, threadId: 'rv1', status: 'done' }] }));
-  assert.deepEqual((await tendLeases(s.fx, state, running)).removed, ['rv1']);
+  assert.deepEqual((await tendLeases(s.fx, state, running)).removed, []);
   await writeLease(s.dir, reviewLease(2));
   await fs.rm(reviews);
-  assert.deepEqual((await tendLeases(s.fx, state, { rv2: { id: 'rv2', status: 'running' } })).removed, ['rv2']);
+  assert.deepEqual((await tendLeases(s.fx, state, { rv2: { id: 'rv2', status: 'running' } })).removed, []);
 });
 
 test('tendLeases: a plan unit named review-api is a unit lease, not a review lease', async (t) => {
@@ -113,7 +113,7 @@ test('tendLeases: a just-started review lease whose thread is not listed yet is 
   await writeLease(s.dir, lease(NOW - 30_000));
   assert.deepEqual((await tendLeases(s.fx, state, {})).removed, []);
   await writeLease(s.dir, lease(NOW - 3 * MIN));
-  assert.deepEqual((await tendLeases(s.fx, state, {})).removed, ['rv1']);
+  assert.deepEqual((await tendLeases(s.fx, state, {})).removed, []);
 });
 
 test('tendLeases: a decision thread keeps its lease while .orq/asks.json lists it running, and loses it after', async (t) => {
@@ -125,11 +125,11 @@ test('tendLeases: a decision thread keeps its lease while .orq/asks.json lists i
   await tendLeases(s.fx, state, { 'th-ask': { id: 'th-ask', status: 'running' } });
   assert.deepEqual((await s.leases()).map((l) => l.threadId), ['th-ask']);
   await fs.writeFile(path.join(s.p.repo, '.orq', 'asks.json'), JSON.stringify({ asks: [{ n: 1, status: 'answered', threadId: 'th-ask' }] }));
-  await tendLeases(s.fx, state, { 'th-ask': { id: 'th-ask', status: 'completed' } });
+  await tendLeases(s.fx, state, { 'th-ask': { id: 'th-ask', status: 'completed', updatedAt: NOW } });
   assert.deepEqual(await s.leases(), []);
 });
 
-test('tendLeases: an abandoned lease holds its slot while T3 shows its thread active, unrefreshed; it goes when the thread ends, disappears or its TTL runs out', async (t) => {
+test('tendLeases: an abandoned lease holds its slot while T3 shows its thread active, unrefreshed; only confirmed termination frees it, not missing telemetry or TTL', async (t) => {
   const s = await setup(t);
   const gone = { ...s.ahead('a'), threadId: 'th-old', abandoned: true, heartbeatAt: NOW - 5 * MIN };
   await writeLease(s.dir, gone);
@@ -137,12 +137,12 @@ test('tendLeases: an abandoned lease holds its slot while T3 shows its thread ac
   await tendLeases(s.fx, state, { 'th-old': { id: 'th-old', status: 'running' } }, { ttlMs: 30 * MIN });
   assert.deepEqual((await s.leases()).map((l) => [l.threadId, l.heartbeatAt]), [['th-old', NOW - 5 * MIN]]);
   assert.deepEqual(await adoptLaunches(s.fx, [{ id: 'th-old' }]), []); // never taken back as the unit's thread
-  await tendLeases(s.fx, state, { 'th-old': { id: 'th-old', status: 'interrupted' } }, { ttlMs: 30 * MIN });
+  await tendLeases(s.fx, state, { 'th-old': { id: 'th-old', status: 'interrupted', updatedAt: NOW } }, { ttlMs: 30 * MIN });
   assert.deepEqual(await s.leases(), []);
   await writeLease(s.dir, gone);
   await tendLeases(s.fx, state, {}, { ttlMs: 30 * MIN });
-  assert.deepEqual(await s.leases(), []);
+  assert.equal((await s.leases()).length, 1);
   await writeLease(s.dir, { ...gone, heartbeatAt: NOW - 31 * MIN });
   await tendLeases(s.fx, state, { 'th-old': { id: 'th-old', status: 'running' } }, { ttlMs: 30 * MIN });
-  assert.deepEqual(await s.leases(), []);
+  assert.equal((await s.leases()).length, 1);
 });

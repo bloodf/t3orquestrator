@@ -401,3 +401,72 @@ test('unit retry refuses a fourth retry without --force; the refusal names split
   s = reduce([{ type: 'plan-started', at: 1, planId: 'p', baseSha: 'a'.repeat(40), integrationBranch: 'orq/p/integration' }, ...events]);
   assert.equal(s.units.u.retries, 3);
 });
+
+test('sync: stale owner cannot replace canonical identity, and explicit takeover advances generation', async (t) => {
+  const { readController } = await import('../lib/controller.mjs');
+  const s = await setup();
+  t.after(() => fs.rm(s.root, { recursive: true, force: true }));
+  assert.equal((await orq(['sync'], s, { stdin: capsFixture })).code, 0);
+  const first = await readController(s.cwd);
+  const other = JSON.stringify({ ...JSON.parse(capsFixture), parentThreadId: 'other' });
+  const refused = await orq(['sync'], s, { stdin: other });
+  assert.equal(refused.code, 4);
+  assert.match(refused.err, /explicit --controller-from mcp:thread-0003/);
+  assert.deepEqual(await readController(s.cwd), first);
+  assert.equal((await orq(['sync', '--controller-from', first.threadId], s, { stdin: other })).code, 0);
+  const next = await readController(s.cwd);
+  assert.equal(next.projectId, first.projectId);
+  assert.equal(next.threadId, 'other');
+  assert.equal(next.generation, first.generation + 1);
+  assert.equal((await orq(['sync'], s, { stdin: capsFixture })).code, 4);
+});
+
+test('sync: stopped intent persists until explicit resume; calling thread must match capabilities', async (t) => {
+  const { readController, stopController } = await import('../lib/controller.mjs');
+  const s = await setup();
+  t.after(() => fs.rm(s.root, { recursive: true, force: true }));
+  await orq(['sync'], s, { stdin: capsFixture });
+  const stopped = await stopController(s.cwd);
+  assert.deepEqual(await stopController(s.cwd), stopped);
+  assert.equal((await orq(['sync'], s, { stdin: capsFixture })).code, 4);
+  assert.deepEqual(await readController(s.cwd), stopped);
+  const mismatch = await orq(['sync', '--resume-controller'], s, { stdin: capsFixture, env: { T3CODE_THREAD_ID: 'wrong' } });
+  assert.equal(mismatch.code, 4);
+  assert.match(mismatch.err, /differs from the calling thread/);
+  assert.equal((await orq(['sync', '--resume-controller'], s, { stdin: capsFixture })).code, 0);
+  assert.equal((await readController(s.cwd)).generation, stopped.generation + 1);
+});
+
+test('sync: simultaneous path aliases admit exactly one initial controller', async (t) => {
+  const { readController } = await import('../lib/controller.mjs');
+  const s = await setup();
+  t.after(() => fs.rm(s.root, { recursive: true, force: true }));
+  const alias = path.join(s.root, 'alias');
+  await fs.symlink(s.cwd, alias);
+  const other = JSON.stringify({ ...JSON.parse(capsFixture), parentThreadId: 'other' });
+  const results = await Promise.all([
+    orq(['sync'], s, { stdin: capsFixture }),
+    orq(['sync'], { ...s, cwd: alias }, { stdin: other }),
+  ]);
+  assert.deepEqual(results.map((r) => r.code).sort(), [0, 4]);
+  const record = await readController(s.cwd);
+  assert.deepEqual(await readController(alias), record);
+  assert.equal(record.generation, 1);
+});
+
+test('sync: a foreign controller cannot be taken over without distributed ownership proof', async (t) => {
+  const { readController, saveController, controllerFence } = await import('../lib/controller.mjs');
+  const s = await setup();
+  t.after(() => fs.rm(s.root, { recursive: true, force: true }));
+  await orq(['sync'], s, { stdin: capsFixture });
+  const first = await readController(s.cwd);
+  await saveController(s.cwd, { ...first, host: 'another-host' });
+  assert.equal(await controllerFence(s.cwd, first.threadId), 'controller belongs to another host');
+  assert.equal((await orq(['sync'], s, { stdin: capsFixture })).code, 4);
+  for (const args of [['sync', '--controller-from', first.threadId], ['sync', '--controller-from', first.threadId, '--resume-controller']]) {
+    const refused = await orq(args, s, { stdin: capsFixture });
+    assert.equal(refused.code, 4);
+    assert.match(refused.err, /cross-host controller transfer is unsupported/);
+    assert.deepEqual(await readController(s.cwd), { ...first, host: 'another-host' });
+  }
+});

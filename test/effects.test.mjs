@@ -9,20 +9,30 @@ import { spawnSync } from 'node:child_process';
 import { createGit, defaultExec } from '../lib/git.mjs';
 import { perform, feedbackMessage } from '../lib/effects.mjs';
 import { awaitsFeedback } from '../lib/tick-util.mjs';
-import { ensurePlanStarted } from '../lib/launch.mjs';
+import { tick } from '../lib/tick.mjs';
+import { tendLeases } from '../lib/reconcile.mjs';
+import { ensurePlanStarted, withMachine } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
-  confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease,
+  cancelStartReservation, confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readLines } from '../lib/store.mjs';
-import { gateFile } from '../lib/paths.mjs';
-import { run as cli } from '../lib/cli.mjs';
+import { gateFile, gateLeasesDir } from '../lib/paths.mjs';
+import { run as rawCli } from '../lib/cli.mjs';
 import { observeThreads } from '../lib/wait-threads.mjs';
 import {
   makeProject, unitSpec, commitOn, sh,
 } from './support/project.mjs';
+
+// Runtime gate-run requires a reservation. These in-process fixtures stand in for the admitted parent.
+const cli = async (args, ctx) => {
+  if (args[0] !== 'gate-run') return rawCli(args, ctx);
+  const id = newGateLeaseId();
+  await writeGateLease(gateLeasesDir(ctx.env), { id, project: ctx.cwd, unit: args[1], headSha: args[3], reservation: true, startedAt: Date.now() });
+  return rawCli(args, { ...ctx, env: { ...ctx.env, ORQ_GATE_LEASE: id } });
+};
 
 const NOW = Date.parse('2026-11-12T12:00:00Z');
 const git = createGit({ exec: defaultExec });
@@ -88,6 +98,24 @@ async function toPassed(s, unit, files) {
   await append(s, { type: 'thread-ended', unit, status: 'completed' }, { type: 'gate-started', unit, attempt: 1, headSha: sha, pid: 1 },
     { type: 'gated', unit, attempt: 1, verdict: 'pass', failures: [], flags: [], headSha: sha });
   return sha;
+}
+
+// These injected runners return synthetic results and start no child processes.
+const verifySyntheticScope = ({ identity, state, challenge }) => ({
+  challenge, artifactId: identity.id, path: identity.path, commit: identity.commit,
+  owner: identity.owner, directory: state.directory,
+  readerIds: Object.keys(state.readers).sort(), scope: 'complete', terminated: true,
+});
+
+// Independent runs must not reuse an artifact retained after timeout or a private install.
+// Keep machine configuration/cache shared, while giving each scenario a new checkout identity.
+async function freshGateFixture(t, previous) {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  await fs.copyFile(path.join(previous.p.repo, '.orq', 'config.json'), path.join(s.p.repo, '.orq', 'config.json'));
+  s.p.env = previous.p.env;
+  return { s, sha };
 }
 
 test('plan start resolves the base commit once', async (t) => {
@@ -164,7 +192,7 @@ test('launch: the project cap is re-checked under the machine lock too (only thi
   await writeLease(dir, { threadId: 'r1', project: s.p.repo, unit: 'review-1', instance: 'pb', model: 'm2', startedAt: 1, heartbeatAt: NOW, blocked: false, kind: 'review', review: 1 });
   assert.deepEqual(await s.act(launchA()), { skipped: 'cap reached' }); // the machine has a slot, the project has none
   assert.equal(s.t3.calls.length, 0);
-  await removeLease(dir, 'r1');
+  await removeLease(dir, 'r1', { terminal: { id: 'r1', status: 'completed', updatedAt: NOW } });
   await s.act(launchA());
   assert.equal(s.t3.calls.length, 1);
 });
@@ -182,7 +210,7 @@ test('launch: cap is re-checked under the machine lock (leases of other projects
   assert.equal(s.t3.calls.length, 1);
 });
 
-test('launch: a failed start is a provider failure and leaves no lease', async (t) => {
+test('launch: an uncertain start records failure but retains its slot for reconciliation', async (t) => {
   const s = await setup(t, [unitSpec('a')], { fail: true });
   const r = await s.act(launchA());
   assert.match(r.error, /provider down/);
@@ -190,7 +218,8 @@ test('launch: a failed start is a provider failure and leaves no lease', async (
   assert.equal(u.state, 'queued');
   assert.equal(u.providerFailures, 1);
   assert.deepEqual(u.failedKeys, ['pa::m2']);
-  assert.deepEqual(await leasesOf(s.p), []);
+  assert.equal((await leasesOf(s.p))[0].startPending, true);
+  assert.match(r.note, /START_OUTCOME_UNCERTAIN/);
   assert.equal((await registryOf(s.p)).models['pa::m2'].failures, 1);
 });
 
@@ -199,6 +228,7 @@ test('launch: a start refused for sign-in is a limit: the instance cools, the un
   await s.act(launchA());
   const u = unitOf(await readState(s.p.repo), 'a');
   assert.deepEqual([u.state, u.providerFailures, u.failedLaunch.limit.kind], ['queued', 0, 'auth']);
+  assert.equal((await leasesOf(s.p))[0].startPending, true);
   const reg = await registryOf(s.p);
   assert.deepEqual([reg.instances.pa.cooldownUntil, reg.models['pa::m2'].failures], [NOW + 30 * 60_000, 0]);
 });
@@ -434,7 +464,7 @@ async function awaitingFeedback(s) {
   await s.act(launchA());
   await append(s, { type: 'thread-ended', unit: 'a', status: 'completed' }, { type: 'gate-started', unit: 'a', attempt: 1, headSha: s.p.baseSha, pid: 1 },
     { type: 'gated', unit: 'a', attempt: 1, verdict: 'fail', failures: ['x'], flags: [], headSha: s.p.baseSha });
-  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th1' });
+  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th1', terminal: { id: 'th1', status: 'completed', updatedAt: NOW } });
 }
 
 test('send-feedback: sends first, then records feedback-sent and leases the thread through a reservation', async (t) => {
@@ -447,6 +477,72 @@ test('send-feedback: sends first, then records feedback-sent and leases the thre
   assert.deepEqual((await leasesOf(s.p)).map((l) => [l.threadId, !!l.reservation]), [['th1', false]]);
   assert.deepEqual(await s.act(feedback()), { skipped: 'no longer awaiting feedback' });
   assert.equal(s.t3.calls.length, 2);
+});
+
+for (const boundary of ['before-record', 'after-retirement']) {
+  test(`feedback crash ${boundary} cannot resend a persisted successor`, async (t) => {
+    const s = await setup(t, [unitSpec('a')], { cap: 8 });
+    await awaitingFeedback(s);
+    const marker = path.join(s.p.home, 'sent');
+    const script = `
+      import fs from 'node:fs/promises';
+      import path from 'node:path';
+      import { perform } from ${JSON.stringify(new URL('../lib/effects.mjs', import.meta.url).href)};
+      const [p,run,action,now,boundary,marker]=JSON.parse(process.argv[1]);
+      const append=fs.appendFile, remove=fs.rm;
+      fs.appendFile=async(file,data,...rest)=>{
+        if(boundary==='before-record' && String(file).endsWith('ledger.jsonl') && String(data).includes('feedback-sent')) process.exit(73);
+        return append(file,data,...rest);
+      };
+      fs.rm=async(file,...rest)=>{
+        const result=await remove(file,...rest);
+        if(boundary==='after-retirement' && path.dirname(String(file))===path.join(p.home,'leases') && path.basename(String(file)).startsWith('reserve-')) process.exit(73);
+        return result;
+      };
+      await perform({cwd:p.repo,env:p.env,now:()=>now,t3:{sendThread:async()=>{await append(marker,'sent\\n');return {threadId:'th1'};}}},action,run);
+      process.exit(74);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([s.p, s.run, feedback(), NOW, boundary, marker])], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(child.status, 73, child.stderr);
+    const held = await leasesOf(s.p);
+    assert.equal(held.some((l) => l.threadId === 'th1'), true);
+    const acknowledged = unitOf(await readState(s.p.repo), 'a').state === 'running';
+    assert.equal(acknowledged || held.some((l) => l.startPending), true, 'no gap between intent and durable feedback acknowledgement');
+    await s.act(feedback());
+    assert.equal(s.t3.calls.filter(([kind]) => kind === 'send').length, 0);
+    assert.equal(await fs.readFile(marker, 'utf8'), 'sent\n');
+  });
+}
+
+test('feedback followed by drop keeps its new run clock against a previous terminal observation', async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await awaitingFeedback(s);
+  const fx = { ...s.fx, now: () => NOW + 10, t3: { ...s.t3, sendThread: async () => {
+    await fs.appendFile(path.join(s.p.repo, '.orq/ledger.jsonl'), `${JSON.stringify({ type: 'dropped', unit: 'a', at: NOW + 10 })}\n`);
+    return { threadId: 'th1', status: 'queued' };
+  } } };
+  await perform(fx, feedback(), s.run);
+  const held = (await leasesOf(s.p)).find((l) => l.threadId === 'th1');
+  assert.equal(held.abandoned, true);
+  assert.equal(held.runStartedAt, NOW + 10);
+  await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW } });
+  assert.equal((await leasesOf(s.p)).length, 2);
+  await tendLeases(fx, await readState(s.p.repo), { th1: { id: 'th1', status: 'completed', updatedAt: NOW + 11 } });
+  assert.equal((await leasesOf(s.p)).length, 1);
+  assert.equal((await leasesOf(s.p))[0].startPending, true, 'unacknowledged operation intent remains held');
+});
+
+test('missing-thread tick actions retain the running lease when applied in the same poll', async (t) => {
+  const s = await setup(t, [unitSpec('a')], { cap: 1 });
+  await s.act(launchA());
+  const result = tick({ plan: s.run.plan, state: await readState(s.p.repo), threads: {}, registry: await registryOf(s.p),
+    rules: JSON.parse(await fs.readFile(new URL('../playbook/routing.json', import.meta.url))),
+    leases: await leasesOf(s.p), cap: 1, gates: {}, config: {}, now: NOW + 100 });
+  assert.equal(result.actions.some((a) => a.type === 'launch'), false);
+  for (const action of result.actions) await s.act(action);
+  const [held] = await leasesOf(s.p);
+  assert.equal(held.threadId, 'th1');
+  assert.equal(held.abandoned, true);
 });
 
 test('send-feedback: a worktree still linked to the main pnpm node_modules gets a real install before the worker goes on', async (t) => {
@@ -530,15 +626,21 @@ test('send-feedback: a full machine defers the send', async (t) => {
   assert.equal(unitOf(await readState(s.p.repo), 'a').state, 'queued');
 });
 
-test('send-feedback: a failed send is a provider failure; after a drop it records nothing', async (t) => {
+test('send-feedback: an uncertain send retains its slot; after a drop it records nothing', async (t) => {
   const f = await setup(t, [unitSpec('a')]);
   await awaitingFeedback(f);
   const broken = { ...f.fx, t3: fakeT3(f.p.repo, { fail: true }) };
   const r = await perform(broken, feedback(['x']), f.run);
   assert.match(r.error, /gone/);
   const u = unitOf(await readState(f.p.repo), 'a');
-  assert.deepEqual([u.state, u.providerFailures, u.threadId, u.attempt], ['queued', 1, null, 2]);
-  assert.deepEqual(await leasesOf(f.p), []);
+  assert.deepEqual([u.state, u.providerFailures, u.threadId, u.attempt], ['failed', 0, 'th1', 2]);
+  assert.match(u.reason, /START_OUTCOME_UNCERTAIN/);
+  const [intent] = await leasesOf(f.p);
+  assert.equal(intent.startPending, true);
+  assert.equal(intent.blocked, false);
+  assert.match(intent.blockedReason, /START_OUTCOME_UNCERTAIN/);
+  await perform(broken, feedback(['x']), f.run);
+  assert.equal(broken.t3.calls.filter(([method]) => method === 'send').length, 1);
 
   const d = await setup(t, [unitSpec('a')]);
   await awaitingFeedback(d);
@@ -560,7 +662,7 @@ test('lease and registry actions', async (t) => {
   assert.equal((await leasesOf(s.p))[0].blocked, true);
   await s.act({ type: 'lease-unblock', unit: 'a', threadId: 'th9' });
   assert.equal((await leasesOf(s.p))[0].blocked, false);
-  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th9' });
+  await s.act({ type: 'lease-remove', unit: 'a', threadId: 'th9', terminal: { id: 'th9', status: 'completed', updatedAt: NOW } });
   assert.deepEqual(await leasesOf(s.p), []);
   await s.act({ type: 'record-failure', unit: 'a', key: 'pa::m2', job: 'implement', kind: 'unknown' });
   assert.equal((await registryOf(s.p)).models['pa::m2'].failures, 1);
@@ -658,7 +760,10 @@ test('machine gate budget: a gate starts only while gateCap has room over every 
     verdict: 'pass', failures: [], flags: [], headSha: sha,
   }));
   assert.equal((await collectGate(s.fx, 'a', 1, sha)).result.verdict, 'pass');
-  await assert.rejects(fs.stat(path.join(dir(s), `${spawned[0]}.json`))); // finished: its budget slot is free
+  assert.equal((await liveGateLeases(dir(s), deps)).length, 1); // result alone is not process termination
+  alive.delete(5151);
+  await collectGate(s.fx, 'a', 1, sha);
+  await assert.rejects(fs.stat(path.join(dir(s), `${spawned[0]}.json`))); // confirmed ended: its budget slot is free
   assert.equal(defaultGateCap(10), 2);
   assert.equal(defaultGateCap(20), 2);
   assert.equal(defaultGateCap(32), 4);
@@ -717,9 +822,9 @@ test('gate-run: a failed final check is not run a second time (a full suite cost
   const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   let calls = 0;
-  const run = async () => { calls += 1; return { code: 1, output: 'boom', timedOut: false }; };
+  const run = async () => { calls += 1; return { code: 1, output: 'boom', timedOut: false, completedNormally: true }; };
   const orq = (args) => cli(args, {
-    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run },
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run },
   });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
   assert.equal(await orq(['config', 'set', 'checks.unit', 'false']), 0);
@@ -738,26 +843,27 @@ test('gate-run: a failed final check is not run a second time (a full suite cost
 });
 
 test('gate-run: install once: a pnpm-only setup installs on the first gate and the next gate gets the cached node_modules; depCache false turns it off', async (t) => {
-  const s = await setup(t, [unitSpec('a')]);
+  let s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());
-  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  let sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   const commands = [];
   const run = async (command, { cwd, prefix }) => {
     commands.push([command, Array.isArray(prefix)]);
     if (command === 'pnpm install --frozen-lockfile') fsSync.mkdirSync(path.join(cwd, 'node_modules', 'dep'), { recursive: true });
-    if (command === 'test -d node_modules/dep') return { code: fsSync.existsSync(path.join(cwd, 'node_modules', 'dep')) ? 0 : 1, output: '', timedOut: false };
-    return { code: 0, output: '', timedOut: false };
+    if (command === 'test -d node_modules/dep') return { code: fsSync.existsSync(path.join(cwd, 'node_modules', 'dep')) ? 0 : 1, output: '', timedOut: false, completedNormally: true };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
   const clone = (src, dst) => { fsSync.cpSync(src, dst, { recursive: true }); return true; };
   const orq = (args) => cli(args, {
-    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run, clone, depCacheKey: () => 'd'.repeat(64) },
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, clone, depCacheKey: () => 'd'.repeat(64) },
   });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'pnpm install --frozen-lockfile']), 0);
   assert.equal(await orq(['config', 'set', 'checks.unit', 'test -d node_modules/dep']), 0);
   await orq(['gate-run', 'a', '1', sha]);
   assert.deepEqual(commands.map(([c]) => c), ['pnpm install --frozen-lockfile', 'test -f a.txt', 'test -d node_modules/dep']);
   assert.ok(commands.every(([, p]) => p)); // every step gets the priority prefix
+  ({ s, sha } = await freshGateFixture(t, s));
   commands.length = 0;
   await orq(['gate-run', 'a', '1', sha]);
   assert.deepEqual(commands.map(([c]) => c), ['test -f a.txt', 'test -d node_modules/dep']); // no install, and the checks find the deps
@@ -765,6 +871,7 @@ test('gate-run: install once: a pnpm-only setup installs on the first gate and t
   assert.equal(result.verdict, 'pass');
   assert.equal(result.steps[0].cached, true);
   assert.equal(await orq(['config', 'set', '--machine', 'depCache', 'false']), 0);
+  ({ s, sha } = await freshGateFixture(t, s));
   commands.length = 0;
   await orq(['gate-run', 'a', '1', sha]);
   assert.equal(commands[0][0], 'pnpm install --frozen-lockfile');
@@ -778,10 +885,10 @@ test('gate-run: a failed final gate keeps its whole output in head-<sha>.log and
   let code = 1;
   const run = async (_command, { logFile }) => {
     if (logFile) fsSync.appendFileSync(logFile, 'FAIL tests/x.test.ts\nlast\n');
-    return { code, output: 'last', timedOut: false };
+    return { code, output: 'last', timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, {
-    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run },
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run },
   });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
   assert.equal(await orq(['config', 'set', 'checks.full', 'false']), 0);
@@ -810,8 +917,8 @@ test('gate-run: a failed final gate keeps its whole output in head-<sha>.log and
   await orq(['gate-run', 'integration', '1', sha]);
   assert.equal(fsSync.existsSync(other), false); // a passing final run clears every older head's log
   const seen = [];
-  const unitRun = async (_c, opts) => { seen.push(opts.logFile); return { code: 0, output: '', timedOut: false }; };
-  await cli(['gate-run', 'a', '1', sha], { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run: unitRun } });
+  const unitRun = async (_c, opts) => { seen.push(opts.logFile); return { code: 0, output: '', timedOut: false, completedNormally: true }; };
+  await cli(['gate-run', 'a', '1', sha], { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run: unitRun } });
   assert.ok(seen.length > 0 && seen.every((f) => f === gateFile(s.p.repo, 'a', 1, 'output.log'))); // read for its failures only
   assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'output.log')), false); // a unit gate keeps no log
 });
@@ -835,9 +942,9 @@ test('gate-run: a unit gate tells its commands what changed; the final gate only
     seen.push({
       command, gate: env?.ORQ_GATE, base: env?.ORQ_BASE_SHA, job: env?.ORQ_UNIT_JOB, changed: read(env?.ORQ_CHANGED_FILES), deleted: read(env?.ORQ_DELETED_FILES), files: [env?.ORQ_CHANGED_FILES, env?.ORQ_DELETED_FILES],
     });
-    return { code: 0, output: '', timedOut: false };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
-  const orq = (args, gitExec) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run, ...(gitExec ? { gitExec } : {}) } });
+  const orq = (args, gitExec) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, ...(gitExec ? { gitExec } : {}) } });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'setup']), 0);
   assert.equal(await orq(['config', 'set', 'checks.unit', 'unit']), 0);
   assert.equal(await orq(['config', 'set', 'checks.full', 'full']), 0);
@@ -881,11 +988,11 @@ test('gate-run: a unit that fails only the tests its red base head fails passes,
   }));
   let output = '(pass) spools: lists spools [2.00ms]\n(fail) merged-schema: has the spool table [2.90ms]\n 411 pass\n 1 fail\n';
   const run = async (c, { logFile }) => {
-    if (c !== 'false') return { code: 0, output: '', timedOut: false }; // the evidence passes
+    if (c !== 'false') return { code: 0, output: '', timedOut: false, completedNormally: true }; // the evidence passes
     if (logFile) fsSync.appendFileSync(logFile, output);
-    return { code: 1, output, timedOut: false };
+    return { code: 1, output, timedOut: false, completedNormally: true };
   };
-  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run } });
+  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
   assert.equal(await orq(['config', 'set', 'checks.unit', 'false']), 0);
   await orq(['gate-run', 'a', '1', sha]);
@@ -907,11 +1014,11 @@ test('gate-run: a unit that fails only the tests its red base head fails passes,
   assert.deepEqual([failed.verdict, failed.failures, failed.flags], ['fail', ['checks failed (exit 1)'], []]);
   // a gate that dies mid-step leaves no output file behind either
   const dying = async (c, { logFile }) => {
-    if (c !== 'false') return { code: 0, output: '', timedOut: false };
+    if (c !== 'false') return { code: 0, output: '', timedOut: false, completedNormally: true };
     fsSync.appendFileSync(logFile, 'partial\n');
     throw new Error('runner died');
   };
-  assert.equal(await cli(['gate-run', 'a', '1', sha], { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run: dying } }), 1);
+  assert.equal(await cli(['gate-run', 'a', '1', sha], { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run: dying } }), 1);
   assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'output.log')), false);
 });
 
@@ -920,8 +1027,8 @@ test('gate-run: a final gate that fails before any step names no output', async 
   await s.act(launchA());
   const sha = unitOf(await readState(s.p.repo), 'a').baseSha; // no commits on top of the base
   const quiet = { write: () => {} };
-  const run = async () => ({ code: 0, output: '', timedOut: false });
-  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run } });
+  const run = async () => ({ code: 0, output: '', timedOut: false, completedNormally: true });
+  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
   assert.equal(await orq(['config', 'set', 'checks.full', 'false']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
   const r = JSON.parse(await fs.readFile(gateFile(s.p.repo, 'integration', 1, 'json'), 'utf8'));
@@ -930,9 +1037,9 @@ test('gate-run: a final gate that fails before any step names no output', async 
 });
 
 test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gate 20; a timed-out final check says how to raise it', async (t) => {
-  const s = await setup(t, [unitSpec('a')]);
+  let s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());
-  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  let sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   const seen = [];
   const run = async (_command, { timeoutMs }) => {
@@ -940,12 +1047,13 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
     return { code: 1, output: '', timedOut: true };
   };
   const orq = (args) => cli(args, {
-    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run },
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run },
   });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
   assert.equal(await orq(['config', 'set', 'checks.full', 'true']), 0);
   await orq(['gate-run', 'a', '1', sha]);
   await orq(['gate-run', 'integration', '1', sha]);
+  ({ s, sha } = await freshGateFixture(t, s));
   assert.equal(await orq(['config', 'set', 'finalTimeoutMinutes', '45']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
   assert.deepEqual(seen, [20 * 60000, 60 * 60000, 45 * 60000]);
@@ -956,6 +1064,7 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
   assert.deepEqual(result.failures, [
     'checks timed out after 45 min: raise the limit with "orq config set finalTimeoutMinutes <minutes>" or narrow checks.full, then "orq unit retry integration"',
   ]);
+  ({ s, sha } = await freshGateFixture(t, s));
   assert.equal(await orq(['config', 'set', 'checks.setup', 'true']), 0);
   assert.equal(await orq(['config', 'set', 'finalTimeoutMinutes', '99999']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
@@ -964,7 +1073,7 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
   assert.deepEqual(afterSetup.failures, ['setup timed out (the limit is 1440 min a step; "orq config set finalTimeoutMinutes <minutes>" raises it)']);
 });
 
-test('item 1: a leftover pid file with a result present reads as finished and is removed', async (t) => {
+test('item 1: a result is readable but a live reporter retains its pid identity', async (t) => {
   const s = await setup(t, [unitSpec('a')], { fx: { isAlive: () => true } });
   const file = (ext) => gateFile(s.p.repo, 'a', 1, ext);
   await fs.mkdir(path.dirname(file('pid')), { recursive: true });
@@ -973,6 +1082,9 @@ test('item 1: a leftover pid file with a result present reads as finished and is
   const g = await collectGate(s.fx, 'a', 1, 'e'.repeat(40));
   assert.equal(g.running, false);
   assert.equal(g.result.verdict, 'pass');
+  assert.ok(await fs.stat(file('pid')));
+  s.fx.isAlive = () => false;
+  await collectGate(s.fx, 'a', 1, 'e'.repeat(40));
   await assert.rejects(fs.stat(file('pid')), /ENOENT/);
 });
 
@@ -1319,6 +1431,9 @@ test('continue: through a failed start, the next launch still continues from the
   world.startFails = 1; // l2 never starts: its branch never exists
   await s.act(launchA('a', otherModel));
   assert.equal(unitOf(await readState(s.p.repo), 'a').state, 'queued');
+  const [pending] = (await leasesOf(s.p)).filter((l) => l.startPending);
+  // This injected T3 fixture threw before creating anything. Model the explicit host reconciliation.
+  await withMachine(s.fx, () => cancelStartReservation(path.join(s.p.home, 'leases'), pending.threadId, { neverStarted: true }));
   const r = await s.act(launchA('a', { key: 'pa::m3', model: 'm3', tier: 3 }));
   const o = s.t3.calls.filter((c) => c[0] === 'start').at(-1)[1];
   assert.match(o.branch, /\/a-a1-l3$/);
@@ -1382,10 +1497,10 @@ test('gate-run: a pnpm project with no setup step installs its own node_modules 
   const commands = [];
   const run = async (command, { cwd }) => {
     commands.push([command, fsSync.existsSync(path.join(cwd, 'node_modules'))]);
-    return { code: 0, output: '', timedOut: false };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, {
-    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { run, clone: () => false },
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, clone: () => false },
   });
   assert.equal(await orq(['config', 'set', 'share', 'node_modules']), 0);
   await orq(['gate-run', 'a', '1', sha]);
@@ -1427,4 +1542,37 @@ test('T2: two commits are counted in the plural', async (t) => {
   const r = await s.act(launchA('a', otherModel));
   assert.deepEqual(r.notes, ['note: unit a continues on pb::m2 from 2 commits left by pa::m2']);
   assert.match(s.t3.calls.filter((c) => c[0] === 'start').at(-1)[1].message, /Its committed work \(2 commits, /);
+});
+
+test('gate-run: a megabyte newline-free failure finishes reporting, keeps bounded diagnostics and raw evidence', { timeout: 10000 }, async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  const quiet = { write: () => {} };
+  const output = 'x'.repeat(1024 * 1024);
+  const run = async (_command, { logFile }) => {
+    fsSync.appendFileSync(logFile, output);
+    return { code: 7, output, timedOut: false, completedNormally: true };
+  };
+  const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
+  assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
+  assert.equal(await orq(['config', 'set', 'checks.full', 'false']), 0);
+  assert.equal(await orq(['gate-run', 'integration', '1', sha]), 0);
+  const finalText = await fs.readFile(gateFile(s.p.repo, 'integration', 1, 'json'), 'utf8');
+  const final = JSON.parse(finalText);
+  assert.equal(final.verdict, 'fail');
+  assert.equal(final.headSha, sha);
+  assert.equal(final.steps[0].code, 7);
+  assert.equal(final.baseline.incomplete, true);
+  assert.ok(Buffer.byteLength(finalText) < 20 * 1024);
+  assert.ok((await fs.stat(path.join(s.p.repo, final.output))).size >= 1024 * 1024);
+  assert.equal(await orq(['gate-run', 'a', '1', sha]), 0);
+  const unitText = await fs.readFile(gateFile(s.p.repo, 'a', 1, 'json'), 'utf8');
+  const unit = JSON.parse(unitText);
+  assert.equal(unit.verdict, 'fail');
+  assert.equal(unit.steps[0].code, 7);
+  assert.equal(unit.baselineIncomplete, true);
+  assert.ok(Buffer.byteLength(unitText) < 36 * 1024);
+  assert.ok((await fs.stat(path.join(s.p.repo, unit.output))).size >= 1024 * 1024);
+  assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'report.json')), false);
 });

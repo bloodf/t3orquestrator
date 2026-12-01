@@ -11,7 +11,7 @@ Paste the stub as the first message of a thread in your project:
 ```
 You are the orchestrator for this project.
 1. If ~/.t3orq/kit is missing: git clone https://github.com/bloodf/t3orquestrator.git ~/.t3orq/kit
-   then: git -C ~/.t3orq/kit checkout 44c3fca073601384468bfac62e66df89238481fc
+   then: git -C ~/.t3orq/kit checkout v0.23.0
 2. In the project root, run: node ~/.t3orq/kit/bin/orq.mjs init
 3. Read ~/.t3orq/kit/playbook/ORCHESTRATOR.md and follow it for every request in this project.
 If step 1 or 2 fails, say why in one line and continue by hand: one worker thread at a time, and run the project's checks on its commit yourself before you accept it.
@@ -40,6 +40,7 @@ Read [How it works](docs/how-it-works.md) for the full sequence.
 ## Status and limits
 
 - Early release (0.x). Interfaces and file formats may change between releases.
+- Resource admission, safe cleanup and [Gortex navigation](docs/gortex.md) follow the supported T3 workflow. [Resource limits](docs/resource-safety.md) distinguish cooperative accounting from unavailable OS enforcement.
 - Tested on macOS against one T3 Code nightly. There has been no testing on Windows.
 - The `t3` CLI is not a stable interface. A T3 Code update can break the adapter. [docs/t3-surface.md](docs/t3-surface.md) records the version it was verified against.
 - Workers run in T3's full-access mode: they edit files and run commands without asking. Use this only in projects where you would let an agent work unattended.

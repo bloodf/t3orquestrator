@@ -267,14 +267,14 @@ test('a shipped head must come later in the integration order than the one shipp
   assert.equal(newerThanShipped({ ...p, shipped: C }, E), false); // not an integration head at all
 });
 
-test('machine gate budget: unit gates and the rolling final stop at gateCap counted over every project; a pressure hold does not stop them', () => {
+test('machine gate budget: unit gates and the rolling final stop at gateCap counted over every project; pressure holds stop new gates', () => {
   const bGating = [...aInC, ...through('b', D).slice(0, 2)];
   const types = (r) => r.actions.map((a) => a.type);
   assert.deepEqual(types(go(bGating, { machineGates: { cap: 4, running: 2 } })), ['gate-start', 'final-gate']);
   assert.deepEqual(types(go(bGating, { machineGates: { cap: 4, running: 3 } })), ['gate-start']); // one slot: the unit first
   assert.deepEqual(types(go(bGating, { machineGates: { cap: 2, running: 2 } })), []); // other projects' gates fill it
   const held = go(bGating, { machineGates: { cap: 4, running: 0 }, hold: { reasons: ['io pressure 72% (limit 40%)'], protect: false } });
-  assert.deepEqual(types(held), ['gate-start', 'final-gate']);
+  assert.deepEqual(types(held), []);
   const protect = go(bGating, { machineGates: { cap: 4, running: 0 }, hold: { reasons: ['protected service gw is failing'], protect: true } });
   assert.deepEqual(types(protect), []); // a failing protected service starts no gate, as before
   // other modes: the final gate takes a project slot, and the machine budget too
@@ -299,4 +299,16 @@ test('final debounce: a run waits for a settled head and at most one per finalDe
   // a stream of gates for an hour after the first merge: the run goes anyway
   const old = aInC.map((e) => at(e, 61));
   assert.equal(finals(go([...old, ...bGating])), 1);
+});
+
+
+test('storage hold prevents simultaneous unit and rolling final starts; final results still drain', () => {
+  const hold = { reasons: ['disk /tmp: 3% space free (limit 10%)'] };
+  const waiting = [...aInC, ...through('b', D).slice(0, 2)];
+  assert.deepEqual(go(waiting).actions.map((a) => a.type), ['gate-start', 'final-gate']);
+  const held = go(waiting, { hold });
+  assert.deepEqual(held.actions, []);
+  assert.equal(held.report.held, true);
+  const finished = go([...aInC, ...bRunning, finalStart(C)], { hold, gates: { [FINAL]: result(C) } });
+  assert.ok(finished.events.some((e) => e.type === 'final-gated' && e.head === C));
 });

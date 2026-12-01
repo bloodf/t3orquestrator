@@ -5,7 +5,7 @@ You are a worker started by `orq`. You do this work yourself, in this worktree, 
 ## Context
 - <file path to start from>
 - Decision: <a decision from the plan that applies here>
-- Code search: <the code-index tool and how to call it, or "plain text search">
+- Code search: <Gortex CLI or native MCP navigation for this checkout; the existing index or bounded text search if unavailable>
 ## Do
 1. <step; numbered steps for the smallest models, otherwise delete this section>
 - Do not <thing>.
@@ -16,7 +16,7 @@ You are a worker started by `orq`. You do this work yourself, in this worktree, 
 ## You must not touch
 - <glob>
 ## Done when
-`<evidence command>` exits 0. Run it before you report; it will be run again for you in a clean checkout of your commit. Checks scoped to the files you changed (typecheck, lint, their tests) are fine. Do not run the project's whole test suite or build: the full suite runs once after all units are merged.
+`<evidence command>` exits 0. Run it before you report; it will be run again for you in a clean checkout of your commit. Run checks scoped to your changed files. The independent committed-unit gate checks the union of changed files and affected dependents. The controller runs all required integration coverage for each immutable candidate, including intermediate heads in continuous mode. Do not duplicate that full suite or build in the worker; required browser, security and full gates remain required.
 ## Out of scope
 - <work a reasonable worker might do that this unit must not>
 ## Rules

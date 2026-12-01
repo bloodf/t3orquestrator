@@ -13,7 +13,10 @@ import { writeGateLease, writeLease } from '../lib/leases.mjs';
 const KIT = fileURLToPath(new URL('..', import.meta.url));
 const NOW = 1_800_000_000_000;
 const tmp = (t) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orq-maint-')));
+  // Cleanup override fixtures must live under the system-temp allowlist, even
+  // when other suites need a protected TMPDIR under the user's home.
+  const tempRoot = process.platform === 'linux' ? '/tmp' : os.tmpdir();
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'orq-maint-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
@@ -192,6 +195,26 @@ test('keepPaths: reads the worktree from thread show when thread list leaves it 
   });
   // th3 is neither leased nor at work: not kept; th4 has no worktree: it works in the leased project root
   assert.deepEqual(await keepPaths(k.ctx), ['/p/one', '/wt/one-1', '/wt/one-2']);
+});
+
+test('persistent maintenance hold blocks low-disk launch, installation and cleanup protection initialization', async (t) => {
+  const dir = tmp(t);
+  const hold = path.join(dir, 'maintenance.hold');
+  fs.writeFileSync(hold, 'user hold\n');
+  const env = { ...process.env, T3ORQ_HOME: dir };
+  const ctx = { env, now: () => NOW };
+  let starts = 0;
+  assert.equal(await startCleanup(ctx, { spawnClean: () => { starts++; } }), false);
+  assert.equal(starts, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'maint-clean.json')), false);
+  assert.match(install({ env, exec: () => { throw new Error('must not change schedules'); } })[0], /maintenance held/);
+  const guard = spawnSync('/bin/sh', ['-c', '. "$1"; protect_init', 'hold-test', path.join(KIT, 'maint/protect.sh')], { env, encoding: 'utf8' });
+  assert.equal(guard.status, 1);
+  assert.match(guard.stderr, /maintenance held: nothing deleted/);
+  assert.equal(fs.readFileSync(hold, 'utf8'), 'user hold\n');
+  fs.unlinkSync(hold);
+  assert.equal(await startCleanup(ctx, { spawnClean: () => { starts++; } }), true);
+  assert.equal(starts, 1);
 });
 
 test('startCleanup starts one run at most once an hour', async (t) => {
@@ -586,5 +609,46 @@ test('a root with a backslash in its name keeps every exclusion: a backslash-t n
     assert.equal(fs.readFileSync(path.join(checkout, 'uncommitted.txt'), 'utf8'), 'work', script);
     assert.equal(fs.readFileSync(path.join(root, 'kept', 'f'), 'utf8'), 'kept', script);
     assert.equal(fs.existsSync(path.join(root, 'scratch', 'f')), false, `${script} still cleans`);
+  }
+});
+
+test('simultaneous low-disk polls start exactly one maintenance executor', async (t) => {
+  const dir = tmp(t);
+  const ctx = { env: { T3ORQ_HOME: dir }, now: () => NOW };
+  let starts = 0;
+  const results = await Promise.all(Array.from({ length: 8 }, () => startCleanup(ctx, { spawnClean: () => { starts += 1; } })));
+  assert.equal(starts, 1);
+  assert.equal(results.filter(Boolean).length, 1);
+});
+
+
+test('Linux cleanup refuses a failed process census instead of deleting held or old files', { skip: process.platform !== 'linux' }, (t) => {
+  const w = world(t);
+  const bin = path.join(w.dir, 'census-bin');
+  fs.mkdirSync(bin);
+  const finder = path.join(bin, 'node');
+  fs.writeFileSync(finder, `#!/bin/sh\ncase "$1" in */maint/proc-census.mjs) [ "\${CENSUS_FIXTURE_EMPTY:-}" != 1 ] || exit 0; echo "proc census refused" >&2; exit 2 ;; esac\nexec "${process.execPath}" "$@"\n`);
+  fs.chmodSync(finder, 0o755);
+  for (const empty of ['', '1']) for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
+    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp, CENSUS_FIXTURE_EMPTY: empty });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /nothing deleted: the paths to keep could not be learned/);
+    assert.match(result.stderr, empty ? /process census omitted the cleanup process/ : /proc census refused/);
+    assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
+  }
+});
+
+
+test('Linux census tolerates process exit during enumeration without ignoring command failure', { skip: process.platform !== 'linux' }, (t) => {
+  const w = world(t);
+  const bin = path.join(w.dir, 'churn-bin');
+  fs.mkdirSync(bin);
+  const finder = path.join(bin, 'find');
+  fs.writeFileSync(finder, '#!/bin/sh\n[ "$1" != /proc ] || { echo "find: process exited during traversal" >&2; exit 1; }\nexec /usr/bin/find "$@"\n');
+  fs.chmodSync(finder, 0o755);
+  for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
+    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp, DRY: '1' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
   }
 });

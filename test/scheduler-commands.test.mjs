@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { run } from '../lib/cli.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
-import { listLeases, writeLease } from '../lib/leases.mjs';
+import { listLeases, writeLease, removeLease } from '../lib/leases.mjs';
 import { makeProject, unitSpec } from './support/project.mjs';
 
 const NOW = Date.parse('2026-11-12T12:00:00Z');
@@ -49,7 +49,7 @@ test('status: plan line, counts, one line per unit, and the note', async (t) => 
   assert.equal(r.out, [
     'plan: test goal (p1)',
     `integration: orq/p1/integration head=${A.slice(0, 12)} base=${A.slice(0, 12)}`,
-    'cap=3 active=1 blocked=1 gates=0 machine_leases=3 expired_leases=1',
+    'cap=3 active=1 blocked=1 gates=0 machine_leases=4',
     'providers: 2 usable (pa, pb); 0 disabled in T3; 0 disabled by you; 0 cooling',
     `usage: no T3 provider cache in ${path.join(p.env.T3CODE_HOME, 'caches')}`,
     'a running attempt=1 model=pa::m2 tier=2 used=pa::m2 thread=th1',
@@ -77,12 +77,13 @@ test('status: a standing goal is one goal: line after the plan: line, no next:',
 
 test('status: a project cap is shown with this project\'s leases, and named when it is the limit in force', async (t) => {
   const p = await project(t);
+  await removeLease(path.join(p.home, 'leases'), 'old', { terminal: { id: 'old', status: 'completed', updatedAt: NOW } });
   const file = path.join(p.repo, '.orq', 'config.json');
   await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), cap: 1 }));
   const r = await orq(['status'], p);
   assert.equal(r.code, 0, r.err);
   const lines = r.out.split('\n');
-  assert.equal(lines[2], 'cap=3 active=1 blocked=1 gates=0 machine_leases=3 expired_leases=1 project_cap=1 project_leases=2');
+  assert.equal(lines[2], 'cap=3 active=1 blocked=1 gates=0 machine_leases=3 project_cap=1 project_leases=2');
   assert.equal(lines.at(-3), 'note: project cap 1 is the limit in force: 0 slots free for this project, 1 under the machine cap 3');
   const json = JSON.parse((await orq(['status', '--json'], p)).out);
   assert.deepEqual([json.cap, json.projectCap, json.projectLeases], [3, 1, 2]);
@@ -110,13 +111,14 @@ test('unit retry: only from failed, resets the budget, optional tier', async (t)
   assert.equal((await orq(['unit', 'retry', 'zz'], p)).err, 'orq: unit zz is not in the plan\n');
 });
 
-test('unit drop: removes the lease and notes the thread still runs', async (t) => {
+test('unit drop: retains an abandoned lease while the thread still runs', async (t) => {
   const p = await project(t);
   const r = await orq(['unit', 'drop', 'a'], p);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, 'dropped a\nnote: thread th1 keeps running in T3; stop it there if needed\n');
   assert.equal(unitOf(await readState(p.repo), 'a').state, 'dropped');
-  assert.deepEqual((await listLeases(path.join(p.home, 'leases'))).map((l) => l.threadId).sort(), ['old', 'th2', 'x']);
+  assert.deepEqual((await listLeases(path.join(p.home, 'leases'))).map((l) => l.threadId).sort(), ['old', 'th1', 'th2', 'x']);
+  assert.equal((await listLeases(path.join(p.home, 'leases'))).find((l) => l.threadId === 'th1').abandoned, true);
   assert.equal((await orq(['unit', 'drop', 'a'], p)).err, 'orq: unit a is dropped; it cannot be dropped\n');
   assert.equal((await orq(['unit', 'drop', 'c'], p)).out, 'dropped c\n');
   assert.equal((await orq(['unit'], p)).code, 2);
@@ -159,6 +161,8 @@ test('status: flags, tiers and the authors line once units are integrated', asyn
 
 test('route --job review fills the author from the project ledger; flags win; no ledger keeps the error', async (t) => {
   const p = await project(t);
+  // This fixture's old thread is confirmed stopped; heartbeat age alone no longer frees it.
+  await removeLease(path.join(p.home, 'leases'), 'old', { terminal: { id: 'old', status: 'completed', updatedAt: NOW } });
   await append(p, { type: 'thread-ended', unit: 'a', status: 'completed' }, { type: 'gate-started', unit: 'a', attempt: 1, headSha: B, pid: 1 },
     { type: 'gated', unit: 'a', attempt: 1, verdict: 'pass', failures: [], flags: [], headSha: B }, { type: 'integrated', unit: 'a', sha: B, head: C });
   const r = await orq(['route', '--job', 'review'], p);

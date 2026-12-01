@@ -180,3 +180,17 @@ test('realKeyOf: keys from git ls-tree and the node and pnpm the step would run;
   });
   assert.equal(none('/gate'), null);
 });
+
+test('restore removes the failed clone destination, including partially copied files', (t) => {
+  const root = tmp(t);
+  const cacheRoot = path.join(root, 'cache');
+  const first = checkout(root, 'first');
+  write(path.join(first, 'node_modules/a/i.js'), 'valid');
+  const keyOf = () => 'c'.repeat(64);
+  assert.equal(createDepCache({ root: cacheRoot, keyOf, clone: copy }).publish(first), true);
+  const next = checkout(root, 'next');
+  const partial = (_src, dst) => { write(path.join(dst, 'partial.js'), 'incomplete'); return false; };
+  assert.equal(createDepCache({ root: cacheRoot, keyOf, clone: partial }).restore(next), false);
+  assert.equal(fs.existsSync(path.join(next, 'node_modules')), false);
+  assert.equal(fs.readFileSync(path.join(cacheRoot, keyOf(), 'tree/node_modules/a/i.js'), 'utf8'), 'valid');
+});

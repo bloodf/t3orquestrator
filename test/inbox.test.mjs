@@ -233,3 +233,43 @@ test('inbox: two senders at once wake the orchestrator once; a later message wit
   await orq(['inbox', 'four'], p, { exec: t3.exec, now: NOW + 6 * 60_000 });
   assert.equal(sends(), 2);
 });
+
+test('inbox: durable stopped intent prevents wake and delivery while preserving the queued message', async (t) => {
+  const { stopController } = await import('../lib/controller.mjs');
+  const { takeInbox } = await import('../lib/commands/inbox.mjs');
+  const p = await makeProject(t, [unitSpec('a')]);
+  await withOrchestrator(p);
+  await stopController(p.repo);
+  const t3 = fakeT3('completed');
+  const result = await orq(['inbox', 'remain stopped'], p, { exec: t3.exec });
+  assert.match(result.out, /desired state is stopped/);
+  assert.deepEqual(t3.calls, []);
+  assert.equal(await takeInbox({ cwd: p.repo, env: {}, deps: { gitExec: () => ({ code: 1 }) } }, { notes: [] }), null);
+  assert.match(await fs.readFile(orqPath(p, 'inbox.md'), 'utf8'), /remain stopped/);
+});
+
+test('inbox: watchdog hold resolves symbolic aliases', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await withOrchestrator(p);
+  const alias = `${p.repo}-alias`;
+  await fs.symlink(p.repo, alias);
+  t.after(() => fs.rm(alias, { force: true }));
+  const dir = path.join(p.home, 'watchdog', 'alias');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'path'), alias);
+  await fs.writeFile(path.join(dir, 'hold'), '');
+  const t3 = fakeT3('completed');
+  assert.match((await orq(['inbox', 'x'], p, { exec: t3.exec })).out, /watchdog alias holds it/);
+  assert.deepEqual(t3.calls, []);
+});
+
+test('inbox: stale owner cannot consume the message for the current generation', async (t) => {
+  const { newController, saveController } = await import('../lib/controller.mjs');
+  const { takeInbox } = await import('../lib/commands/inbox.mjs');
+  const p = await makeProject(t, [unitSpec('a')]);
+  await saveController(p.repo, newController('current'));
+  await orq(['inbox', 'for the current owner'], p);
+  const result = await takeInbox({ cwd: p.repo, env: { T3CODE_THREAD_ID: 'stale' }, deps: { gitExec: () => ({ code: 1 }) } }, { notes: [] });
+  assert.equal(result, null);
+  assert.match(await fs.readFile(orqPath(p, 'inbox.md'), 'utf8'), /for the current owner/);
+});
