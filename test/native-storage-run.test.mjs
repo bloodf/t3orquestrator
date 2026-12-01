@@ -23,6 +23,7 @@ test('one enforced scope contains the stream producer and fixed installed whole-
     assert.match(command, /'pack-objects' '--stdout' '--revs'/);
     assert.ok(command.includes("'/owned/project '\\''$(touch /escape)'"));
     assert.match(command, /native-storage-job\.mjs/);
+    assert.ok(command.includes('/usr/local/lib/orq/runtime/bin/node'));
     assert.match(command, /\/usr\/bin\/sudo -n \/usr\/bin\/python3 -I -B \/usr\/local\/libexec\/orq\/native-storage\.py run$/);
     assert.equal((command.match(/sudo/g) ?? []).length, 1);
     return proved();
