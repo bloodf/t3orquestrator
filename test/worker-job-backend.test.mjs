@@ -159,6 +159,27 @@ function python(body) {
   assert.equal(result.stdout, '');
 }
 
+test('deadline refusal suppresses secret-bearing connection context in formatted tracebacks', () => {
+  python(String.raw`
+import traceback
+with case() as f:
+    marker='synthetic-private-connection-diagnostic'
+    def connection(path, token, deadline):
+        f.now=g['SECONDS']+1
+        raise ConnectionRefusedError(marker)
+    f.http=connection
+    try:
+        run(f)
+    except Error as error:
+        formatted=traceback.format_exc()
+        assert str(error)=='observation-deadline'
+        assert marker not in formatted and 'ConnectionRefusedError' not in formatted
+    else:
+        raise AssertionError('expired connection unexpectedly accepted')
+    assert all(p.done and p.stdout.closed and p.stderr.closed for p in f.processes)
+`);
+});
+
 test('fresh disabled settings precede fixed argv; real authenticated command binds private identity', () => {
   python(String.raw`
 with case() as f:

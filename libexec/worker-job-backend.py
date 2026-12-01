@@ -41,7 +41,7 @@ class BackendObservationError(RuntimeError):
 
 def _require(ok, code):
     if not ok:
-        raise BackendObservationError(code)
+        raise BackendObservationError(code) from None
 
 
 def _http(path, token, deadline):
