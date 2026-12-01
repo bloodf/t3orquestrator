@@ -20,6 +20,7 @@ import time
 ROOT = "/sys/fs/cgroup"
 SYSTEMCTL = "/usr/bin/systemctl"
 CGROUP2_SUPER_MAGIC = 0x63677270
+MOUNTINFO_MAX_BYTES = 1024 * 1024
 LIMIT_KEYS = ("cpuQuotaPercent", "memoryMaxBytes", "tasksMax", "runtimeMaxSeconds")
 SHOW_FIELDS = ("Id", "InvocationID", "ControlGroup", "ActiveState", "SubState",
                "MemoryMax", "MemorySwapMax", "TasksMax", "CPUQuotaPerSecUSec",
@@ -288,7 +289,7 @@ class _Pin:
         self._ancestry()
         _require(self._io.kernel("/proc/self/cgroup") == "0::" + self._path,
                  "observer outside exact system service")
-        mountinfo = self._io.kernel("/proc/self/mountinfo", 100000)
+        mountinfo = self._io.kernel("/proc/self/mountinfo", MOUNTINFO_MAX_BYTES)
         mounts = [line.split() for line in mountinfo.splitlines()
                   if " - cgroup2 " in line]
         _require(len(mounts) == 1 and len(mounts[0]) >= 10 and mounts[0][3] == "/"

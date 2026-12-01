@@ -101,6 +101,31 @@ function fixture(body) {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 }
 
+test('accepts a native-sized service mount table and refuses tables beyond its separate bound', () => fixture(String.raw`
+class ServiceMountIO(FakeIO):
+    def kernel(self, path, maximum=4096):
+        if path == '/proc/self/mountinfo':
+            self.mount_limit = maximum
+            value = self.kernel_files[path]
+            if len(value.encode()) > maximum:
+                raise m.KernelError('kernel read too large')
+            return value
+        return super().kernel(path, maximum)
+io = ServiceMountIO()
+ordinary = '41 23 0:24 / /fixture-readonly rw,nosuid,nodev - tmpfs tmpfs rw\\n'.replace('\\n','\n')
+io.kernel_files['/proc/self/mountinfo'] += '\n' + ordinary * 4000
+assert 100000 < len(io.kernel_files['/proc/self/mountinfo']) < 1048576
+with pin(io) as p:
+    assert p.snapshot['cgroupPath'] == PATH
+    p.verify_current()
+assert io.mount_limit == 1048576 and not io.handles
+io = ServiceMountIO()
+io.kernel_files['/proc/self/mountinfo'] += '\n' + ordinary * 20000
+assert len(io.kernel_files['/proc/self/mountinfo']) > 1048576
+reject_io(io, 'kernel read too large')
+assert io.mount_limit == 1048576
+`));
+
 test('pins exact system-service identity and rechecks copied observations', () => fixture(String.raw`
 io = FakeIO()
 with pin(io) as p:
