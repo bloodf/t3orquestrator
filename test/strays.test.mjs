@@ -25,6 +25,8 @@ test('strayFiles: entries of .orq/ the kit does not write; temp files and lock g
     await fs.writeFile(path.join(dir, f), 'x');
   }
   await fs.mkdir(path.join(dir, 'orders'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'artifacts'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'controller.json'), '{}');
   assert.deepEqual(await strayFiles(p.repo), ['authority-1-readback.json', 'merge_gate.py']);
   assert.deepEqual(await strayFiles(path.join(p.root, 'nowhere')), []);
 });

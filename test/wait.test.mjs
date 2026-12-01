@@ -98,7 +98,16 @@ function simulator(p, scripts) {
 function queueGate(sim, { cwd, env, args }) {
   (sim.pendingGates ??= []).push(async () => {
     const errors = [];
-    const code = await run(['gate-run', ...args], { stdout: quiet, stderr: { write: (s) => errors.push(s) }, env, cwd });
+    // This simulator owns the in-process gate and uses only controlled, non-daemon fixture commands.
+    // Inject its scope authority; the native production path deliberately has no default verifier.
+    const verifyArtifactScope = ({ identity, state, challenge }) => ({
+      challenge, artifactId: identity.id, path: identity.path, commit: identity.commit,
+      owner: identity.owner, directory: state.directory,
+      readerIds: Object.keys(state.readers).sort(), scope: 'complete', terminated: true,
+    });
+    const code = await run(['gate-run', ...args], {
+      stdout: quiet, stderr: { write: (s) => errors.push(s) }, env, cwd, deps: { verifyArtifactScope },
+    });
     assert.equal(code, 0, errors.join(''));
   });
   return process.pid;
