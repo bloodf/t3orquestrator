@@ -251,3 +251,18 @@ test('fencing before the admission microtask prevents queued dispatch', async ()
   assert.equal(f.calls.length, 0);
   assert.equal(f.records.some((r) => r.state === 'admitted'), false);
 });
+
+test('invalid cancellation signals cannot leak errors or consume admission capacity', async () => {
+  const overridden = new AbortController().signal;
+  overridden.removeEventListener = () => { throw new Error('SECRET cleanup'); };
+  for (const signal of [{ aborted: false }, overridden,
+    { get aborted() { throw new Error('SECRET getter'); } }]) {
+    const f = fixture();
+    await assert.rejects(() => f.run(request(), { signal }), (e) =>
+      e instanceof BridgeError && e.code === 'cancelled' && !e.message.includes('SECRET'));
+    assert.deepEqual(f.bridge.snapshot(), { fenced: false, admitted: 0, active: 0, unresolved: 0 });
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.records.length, 0);
+    assert.equal((await f.run()).status, 'completed');
+  }
+});
