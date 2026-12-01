@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -245,4 +246,21 @@ test('listWorktrees parses porcelain output, including a detached worktree', asy
     { path: path.join(root, 'b'), branch: 'refs/heads/orq/p/u-a1' },
     { path: path.join(root, 'd'), branch: null },
   ]);
+});
+
+test('gate allocation never removes a dirty worktree that appears during prune', async (t) => {
+  const { root, repo } = await makeRepo(t);
+  const head = git.headSha(repo);
+  const dir = path.join(root, 'raced-detached');
+  let injected = false;
+  const racing = createGit({ exec: (bin, args, options) => {
+    if (!injected && args.includes('prune')) {
+      injected = true;
+      git.addDetachedWorktree(repo, dir, head);
+      fsSync.writeFileSync(path.join(dir, 'unpublished.txt'), 'source must survive');
+    }
+    return defaultExec(bin, args, options);
+  } });
+  assert.throws(() => racing.addDetachedWorktree(repo, dir, head));
+  assert.equal(await fs.readFile(path.join(dir, 'unpublished.txt'), 'utf8'), 'source must survive');
 });

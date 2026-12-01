@@ -286,3 +286,27 @@ test('native gate with no qualified verifier retains one checkout and refuses re
   await assert.rejects(inFreshCheckout(options, async () => assert.fail('second build')), /previous allocation is unresolved/);
   assert.deepEqual(fs.readdirSync(path.dirname(f.dir)), ['unit']);
 });
+
+test('forged disposed state cannot grant reallocation after scratch is moved aside', (t) => {
+  const f = allocated(t);
+  fs.renameSync(f.dir, `${f.dir}-still-in-use`);
+  const file = path.join(slotOf(f), 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  state.phase = 'disposed';
+  fs.writeFileSync(file, JSON.stringify(state));
+  assert.throws(() => reserveGateArtifact(f.repo, f.dir, SHA), /previous allocation is unresolved/);
+  assert.equal(fs.existsSync(`${f.dir}-still-in-use`), true);
+});
+
+test('a fresh controller cannot trust a disposed file without host reconciliation', async (t) => {
+  const f = allocated(t);
+  assert.deepEqual(await dispose(f), { removed: true });
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { reserveGateArtifact } from ${JSON.stringify(moduleURL)};
+    try { reserveGateArtifact(${JSON.stringify(f.repo)}, ${JSON.stringify(f.dir)}, ${JSON.stringify(SHA)}); }
+    catch (e) { console.error(e.message); process.exit(4); }
+  `], { encoding: 'utf8' });
+  assert.equal(child.status, 4);
+  assert.match(child.stderr, /previous allocation is unresolved/);
+  assert.equal(readGateArtifact(f.repo, f.dir).state.phase, 'disposed');
+});
