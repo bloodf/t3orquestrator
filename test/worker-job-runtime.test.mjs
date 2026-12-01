@@ -263,3 +263,19 @@ with fixture() as f:
     assert not (f.parent/'release').exists()
 `);
 });
+
+test('rejects equal and descendant destination ancestry before source mutation', () => {
+  python(String.raw`
+for nested in (False, True):
+ with fixture() as f:
+  parent=f.src
+  if nested:
+   parent=f.src/'nested'
+   parent.mkdir(mode=0o700)
+  def snapshot():
+   return {str(p.relative_to(f.src)):(p.lstat().st_mode,p.lstat().st_mtime_ns,p.read_bytes() if p.is_file() else None) for p in [f.src]+list(f.src.rglob('*'))}
+  before=snapshot()
+  refuses(lambda: seal(str(f.src),str(parent),'release',f.manifest,f.limits,expected_uid=uid),'source/destination ancestry overlap')
+  assert snapshot()==before, 'overlap refusal changed source'
+`);
+});

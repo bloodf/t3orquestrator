@@ -104,7 +104,7 @@ def _directory_path(path, uid, protected):
                 _require(os.fstat(fds[-1]).st_uid == uid, 'target parent owner mismatch')
 
         check()
-        yield fds[-1], check
+        yield fds[-1], check, frozenset(_identity(os.fstat(fd)) for fd in fds)
     finally:
         for fd in reversed(fds):
             os.close(fd)
@@ -240,9 +240,12 @@ def seal_runtime(source_root, trusted_parent, snapshot_name, manifest, limits, *
         _require(_version(before) == _version(os.fstat(src)), 'source directory changed during copy')
         _require(os.fstat(dst).st_uid == expected_uid, 'snapshot directory owner mismatch')
 
-    with _directory_path(source_root, expected_uid, False) as (src, check_source), \
-            _directory_path(trusted_parent, expected_uid, True) as (parent, check_parent):
+    with _directory_path(source_root, expected_uid, False) as (src, check_source, _), \
+            _directory_path(trusted_parent, expected_uid, True) as (parent, check_parent, ancestry):
         tick()
+        check_source()
+        check_parent()
+        _require(_identity(os.fstat(src)) not in ancestry, 'source/destination ancestry overlap')
         os.mkdir(snapshot_name, 0o700, dir_fd=parent)  # EEXIST is final, including partial retries.
         target = os.open(snapshot_name, _DIR, dir_fd=parent)
         try:
