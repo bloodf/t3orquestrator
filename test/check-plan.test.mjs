@@ -51,6 +51,7 @@ test('exact PASS reuses only an in-memory independent check and persists nothing
   assert.equal(first.checkReceipt.reused, false);
   assert.equal(second.checkReceipt.reused, true);
   assert.equal(second.checkReceipt.provenance.kind, 'independent-gate-check');
+  assert.equal(second.completedNormally, false);
   await assert.rejects(fs.readdir(f.root), /ENOENT/);
   assert.equal(JSON.stringify(second).includes('never-persist-me'), false);
   await check.execute('other command', f.options, run);
@@ -135,6 +136,8 @@ test('integrated gate reuses explicit checks but reruns author evidence and unre
   assert.equal(first.steps.find((s) => s.name === 'checks').checkReceipt.reused, false);
   assert.equal(second.steps.find((s) => s.name === 'checks').checkReceipt.reused, true);
   assert.deepEqual(commands, ['echo author', 'true', 'echo author']);
+  await assert.rejects(fs.stat(options.workDir), /ENOENT/);
+  await assert.rejects(fs.stat(`${options.workDir}-second`), /ENOENT/);
   const third = await runGate({ ...options, workDir: `${options.workDir}-third`, checks: { setup: null, unit: 'echo mandatory' } });
   assert.equal(third.verdict, 'pass');
   assert.equal(third.steps.find((s) => s.name === 'checks').checkReceipt, undefined);

@@ -319,3 +319,59 @@ test('removing writable allocation records cannot reset controller ownership', (
   assert.throws(() => reserveGateArtifact(f.repo, f.dir, SHA), /previous allocation is unresolved/);
   assert.equal(fs.existsSync(`${f.dir}-live`), true);
 });
+
+test('production foreground gates reuse the same path across process lifetimes', (t) => {
+  const f = fixture(t);
+  const g = (...args) => execFileSync('git', ['-C', f.repo, ...args], { encoding: 'utf8' }).trim();
+  g('init', '-q');
+  fs.writeFileSync(path.join(f.repo, 'source.txt'), 'base');
+  g('add', '.');
+  g('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+  const base = g('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.repo, 'source.txt'), 'head');
+  g('add', '.');
+  g('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'head');
+  const head = g('rev-parse', 'HEAD');
+  const gateURL = new URL('../lib/gate.mjs', import.meta.url).href;
+  const gitURL = new URL('../lib/git.mjs', import.meta.url).href;
+  const log = path.join(f.repo, 'checks-ran');
+  for (let i = 0; i < 2; i++) {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { runGate, defaultRun } from ${JSON.stringify(gateURL)};
+      import { createGit, defaultExec } from ${JSON.stringify(gitURL)};
+      const result = await runGate({
+        repo: ${JSON.stringify(f.repo)}, workDir: ${JSON.stringify(f.dir)},
+        baseSha: ${JSON.stringify(base)}, headSha: ${JSON.stringify(head)},
+        unit: { paths: ['source.txt'], evidence: 'test "$(cat source.txt)" = head' },
+        checks: { setup: 'true', unit: ${JSON.stringify("echo checked >> '" + log + "'")} },
+        git: createGit({ exec: defaultExec }), run: defaultRun,
+      });
+      assert.equal(result.verdict, 'pass', JSON.stringify(result));
+      assert.equal(result.cleanup, undefined, JSON.stringify(result));
+      assert.deepEqual(result.steps.map(s => s.name), ['setup', 'evidence', 'checks']);
+    `], { encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(fs.existsSync(f.dir), false);
+    assert.deepEqual(fs.readdirSync(path.dirname(f.dir)), []);
+  }
+  assert.equal(fs.readFileSync(log, 'utf8'), 'checked\nchecked\n');
+});
+
+test('production cleanup preserves dirty tracked, untracked and ignored bytes', async (t) => {
+  for (const file of ['source.txt', 'new.txt', 'ignored.env']) {
+    const f = fixture(t);
+    const g = (...args) => execFileSync('git', ['-C', f.repo, ...args], { encoding: 'utf8' }).trim();
+    g('init', '-q');
+    fs.writeFileSync(path.join(f.repo, 'source.txt'), 'source');
+    fs.writeFileSync(path.join(f.repo, '.gitignore'), 'ignored.env\n');
+    g('add', '.');
+    g('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    const cleanup = await inFreshCheckout({
+      git: createGit({ exec: defaultExec }), repo: f.repo, workDir: f.dir,
+      sha: g('rev-parse', 'HEAD'), share: { paths: [] }, foregroundCompleted: () => true,
+    }, async (dir) => fs.writeFileSync(path.join(dir, file), 'sentinel'));
+    assert.match(cleanup, /dirty tracked, untracked or ignored/);
+    assert.equal(fs.readFileSync(path.join(f.dir, file), 'utf8'), 'sentinel');
+  }
+});

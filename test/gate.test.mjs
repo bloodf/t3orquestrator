@@ -21,7 +21,10 @@ function fakeGit(over = {}) {
     addedLines: () => [],
     removedLines: () => [],
     addDetachedWorktree: (...a) => { calls.push(['add', ...a]); fsSync.mkdirSync(a[1]); },
-    removeWorktree: (...a) => { calls.push(['remove', ...a]); fsSync.rmSync(a[1], { recursive: true }); },
+    headSha: () => HEAD,
+    gateStatus: () => '',
+    listWorktrees: () => [],
+    tryRemoveWorktree: (...a) => { calls.push(['remove', ...a]); fsSync.rmSync(a[1], { recursive: true }); return { ok: true }; },
     ...over,
   };
   return git;
@@ -34,22 +37,10 @@ function fakeRun(script) {
     calls.push({ command, ...opts });
     const q = script[command] || [{ code: 0, output: '' }];
     const next = q.length > 1 ? q.shift() : q[0];
-    return { timedOut: false, ...next };
+    return { completedNormally: true, timedOut: false, ...next };
   };
   return { run, calls };
 }
-
-// Scripted runners spawn no processes. This test host adapter checks the exact request before attesting.
-const verifiedTestScope = ({ identity, state, challenge }) => {
-  assert.equal(identity.owner.pid, process.pid);
-  assert.ok(identity.owner.start);
-  assert.match(identity.commit, /^[0-9a-f]{40}$/);
-  assert.equal(fsSync.statSync(identity.path).ino, state.directory.ino);
-  assert.ok(Object.values(state.readers).every((r) => r.phase === 'released'));
-  return { challenge, artifactId: identity.id, path: identity.path, commit: identity.commit,
-    owner: identity.owner, directory: state.directory, readerIds: Object.keys(state.readers).sort(),
-    scope: 'complete', terminated: true };
-};
 
 const gate = async (over = {}) => {
   const repo = fsSync.realpathSync(fsSync.mkdtempSync(path.join(os.tmpdir(), 'orq-gate-script-')));
@@ -60,7 +51,7 @@ const gate = async (over = {}) => {
     const r = await runGate({
       repo, baseSha: BASE, headSha: HEAD, workDir,
       unit: unit(), checks: { setup: null, unit: null }, run: f.run, now: () => 0,
-      verifyArtifactScope: verifiedTestScope, ...over, git,
+      ...over, git,
     });
     return { ...r, calls: f.calls, gitCalls: git.calls, repo, workDir };
   } finally { fsSync.rmSync(repo, { recursive: true, force: true }); }
@@ -219,15 +210,15 @@ test('no-evidence when nothing proves the unit; no worktree is made when nothing
   assert.equal(f.verdict, 'fail');
 });
 
-test('the worktree is removed when a command throws, and the error surfaces', async () => {
+test('the worktree is retained when a command throws, and the error surfaces', async () => {
   const git = fakeGit();
   const run = async () => { throw new Error('spawn exploded'); };
   await assert.rejects(gate({ git, run }), /spawn exploded/);
-  assert.equal(git.calls.at(-1)[0], 'remove');
+  assert.equal(git.calls.at(-1)[0], 'add');
 });
 
 test('a removal failure after the steps ran keeps the verdict and names what was left', async () => {
-  const git = fakeGit({ removeWorktree: () => { throw new Error('cannot remove'); } });
+  const git = fakeGit({ tryRemoveWorktree: () => { throw new Error('cannot remove'); } });
   const r = await gate({ git });
   assert.equal(r.verdict, 'pass');
   assert.equal(r.cleanup, 'artifact retained: cannot remove');
@@ -402,7 +393,7 @@ async function realWork(t, committed, untracked = {}, baseFiles = {}) {
 
 const real = (w, evidence, over = {}) => runGate({
   repo: w.repo, baseSha: w.baseSha, headSha: w.headSha, workDir: w.workDir, unit: unit({ evidence }),
-  checks: { setup: null, unit: null }, git: w.git, run: defaultRun, verifyArtifactScope: verifiedTestScope, ...over,
+  checks: { setup: null, unit: null }, git: w.git, run: defaultRun, ...over,
 });
 
 test('end to end: real commit with real evidence passes and the workDir is removed', async (t) => {
@@ -494,7 +485,7 @@ test('a checkout that cannot be removed loses no verdict and blocks another buil
   try {
     const first = await real(w, 'mkdir locked && touch locked/busy.txt && chmod 555 locked', { workDir });
     assert.equal(first.verdict, 'pass', JSON.stringify(first));
-    assert.match(first.cleanup, /git worktree failed/);
+    assert.match(first.cleanup, /dirty tracked, untracked or ignored/);
     await fs.stat(path.join(locked, 'busy.txt')); // still there, and still a registered worktree
     await assert.rejects(real(w, 'test -f lib/a.mjs && test ! -d locked && pwd', { workDir }), /previous allocation is unresolved/);
     await fs.stat(path.join(locked, 'busy.txt'));
@@ -666,4 +657,16 @@ test('runGate bounds multibyte tails without introducing split UTF-8 characters'
   assert.equal(r.verdict, 'fail');
   assert.ok(Buffer.byteLength(r.steps[0].tail) <= 16 * 1024);
   assert.ok(!r.steps[0].tail.includes('\uFFFD'));
+});
+
+test('timeout and unknown runner completion retain the checkout without attempting removal', async () => {
+  for (const reply of [
+    { code: 1, output: '', timedOut: true, completedNormally: false },
+    { code: 0, output: '' },
+  ]) {
+    const git = fakeGit();
+    const r = await gate({ git, run: async () => reply });
+    assert.match(r.cleanup, /foreground command completion is unknown or abnormal/);
+    assert.equal(git.calls.some(c => c[0] === 'remove'), false);
+  }
 });
