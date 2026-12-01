@@ -606,13 +606,14 @@ test('Linux cleanup refuses a failed process census instead of deleting held or 
   const w = world(t);
   const bin = path.join(w.dir, 'census-bin');
   fs.mkdirSync(bin);
-  const finder = path.join(bin, 'find');
-  fs.writeFileSync(finder, '#!/bin/sh\n[ "$1" = /proc ] && { echo "proc census refused" >&2; exit 2; }\nexec /usr/bin/find "$@"\n');
+  const finder = path.join(bin, 'node');
+  fs.writeFileSync(finder, `#!/bin/sh\ncase "$1" in */maint/proc-census.mjs) [ "\${CENSUS_FIXTURE_EMPTY:-}" != 1 ] || exit 0; echo "proc census refused" >&2; exit 2 ;; esac\nexec "${process.execPath}" "$@"\n`);
   fs.chmodSync(finder, 0o755);
-  for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
-    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp });
+  for (const empty of ['', '1']) for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
+    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp, CENSUS_FIXTURE_EMPTY: empty });
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /nothing deleted: the paths to keep could not be learned.*proc census refused/);
+    assert.match(result.stderr, /nothing deleted: the paths to keep could not be learned/);
+    assert.match(result.stderr, empty ? /process census omitted the cleanup process/ : /proc census refused/);
     assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
   }
 });
@@ -623,7 +624,7 @@ test('Linux census tolerates process exit during enumeration without ignoring co
   const bin = path.join(w.dir, 'churn-bin');
   fs.mkdirSync(bin);
   const finder = path.join(bin, 'find');
-  fs.writeFileSync(finder, '#!/bin/sh\nif [ "$1" = /proc ]; then\n  for arg in "$@"; do\n    [ "$arg" != -type ] || { echo "find: process exited before stat" >&2; exit 1; }\n  done\nfi\nexec /usr/bin/find "$@"\n');
+  fs.writeFileSync(finder, '#!/bin/sh\n[ "$1" != /proc ] || { echo "find: process exited during traversal" >&2; exit 1; }\nexec /usr/bin/find "$@"\n');
   fs.chmodSync(finder, 0o755);
   for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
     const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp, DRY: '1' });

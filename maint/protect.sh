@@ -107,9 +107,9 @@ protect_init() {
   _me=$(id -u)
   # paths any process holds (open files, cwd, memory maps), made real
   if [ -d /proc/self ]; then
-    # PID entries may disappear immediately. Enumerate kernel numeric names
-    # without statting each PID; a command failure is still unknown, not empty.
-    find /proc -mindepth 1 -maxdepth 1 -name '[0-9]*' > "$PROTECT_WORK/processes" 2> "$PROTECT_WORK/keep.err" || return 1
+    # Stream kernel entry names without statting PIDs that may exit mid-scan.
+    # The existing Node runtime is required; failed or partial output is unusable.
+    node "$KIT/maint/proc-census.mjs" > "$PROTECT_WORK/processes" 2> "$PROTECT_WORK/keep.err" || return 1
     if ! grep -qxF "/proc/$$" "$PROTECT_WORK/processes"; then
       echo 'process census omitted the cleanup process' > "$PROTECT_WORK/keep.err"
       return 1
