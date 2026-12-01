@@ -135,6 +135,8 @@ def scan(fd, budget):
                     finally:
                         os.close(child)
                 elif stat.S_ISLNK(info.st_mode):
+                    objects.add(identity(info))
+                    groups.setdefault(identity(info), []).append(rel)
                     target = os.readlink(name, dir_fd=directory)
                     budget.check(size=len(os.fsencode(target)))
                     records[rel] = {'type': 'symlink', 'mode': mode, 'target': target}
@@ -146,12 +148,30 @@ def scan(fd, budget):
 
     visit(fd, '.', 0)
     for paths in groups.values():
-        ordered = sorted(paths)
+        budget.check()
+        representative = min(paths)
         for path in paths:
-            records[path]['hardlinks'] = ordered
+            budget.check()
+            records[path]['hardlinkGroup'] = representative
             require(versions[path][5] == len(paths), 'hardlink-outside-tree')
     budget.check()
     return records, versions, objects
+
+
+
+def equal_maps(first, second, budget):
+    if len(first) != len(second):
+        return False
+    for key, value in first.items():
+        budget.check()
+        if key not in second or value != second[key]:
+            return False
+    return True
+
+
+def equal_scans(first, second, budget):
+    return (equal_maps(first[0], second[0], budget) and
+            equal_maps(first[1], second[1], budget) and first[2] == second[2])
 
 
 def attest(source_root, exported_root, limits, *, expected_uid=0):
@@ -174,9 +194,9 @@ def attest(source_root, exported_root, limits, *, expected_uid=0):
             first = scan(source, budget)
             other = scan(exported, budget)
             require(not first[2] & other[2], 'shared-filesystem-objects')
-            require(first[0] == other[0], 'tree-mismatch')
-            require(first == scan(source, budget), 'source-mutated')
-            require(other == scan(exported, budget), 'export-mutated')
+            require(equal_maps(first[0], other[0], budget), 'tree-mismatch')
+            require(equal_scans(first, scan(source, budget), budget), 'source-mutated')
+            require(equal_scans(other, scan(exported, budget), budget), 'export-mutated')
             source_check()
             export_check()
             budget.check()

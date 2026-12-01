@@ -36,8 +36,20 @@ with tempfile.TemporaryDirectory(dir=os.path.expanduser('~')) as base:
     result = run(); assert result['status'] == 'VERIFIED', result
     assert result['manifest']['empty']['type'] == 'directory'
     assert result['manifest']['link']['target'] == str(external)
-    assert result['manifest']['ignored']['hardlinks'] == ['hardlink', 'ignored']
+    assert result['manifest']['ignored']['hardlinkGroup'] == 'hardlink'
     assert external.read_text() == 'do not follow'
+    # Symlink inodes have hardlink topology too. Distinct copies must refuse.
+    (a/'syma').symlink_to(external)
+    os.link(a/'syma', a/'symb', follow_symlinks=False)
+    (b/'syma').symlink_to(external); (b/'symb').symlink_to(external)
+    unknown()
+    (b/'symb').unlink(); os.link(b/'syma', b/'symb', follow_symlinks=False)
+    assert run()['status'] == 'VERIFIED'
+    os.link(a/'syma', base/'outside-symlink', follow_symlinks=False)
+    unknown(); (base/'outside-symlink').unlink()
+    for tree in (a,b):
+        (tree/'syma').unlink(); (tree/'symb').unlink()
+
     (b/'.untracked').write_text('changed'); unknown()
     (b/'.untracked').write_bytes(b'hidden')
     (b/'ignored').write_bytes(b'wrong ignored bytes'); unknown()
@@ -52,6 +64,14 @@ with tempfile.TemporaryDirectory(dir=os.path.expanduser('~')) as base:
     assert m.attest(str(a), str(a/'empty'), m.Limits(1000,100000,5), expected_uid=os.getuid())['status'] == 'UNKNOWN'
     alias = base/'alias'; alias.symlink_to(a)
     assert m.attest(str(alias), str(b), m.Limits(1000,100000,5), expected_uid=os.getuid())['status'] == 'UNKNOWN'
+    # Large hardlink groups use a scalar representative in every record.
+    for tree in (a,b):
+        for number in range(128): os.link(tree/'ignored', tree/('many-'+str(number)))
+    grouped = run(m.Limits(10000, 1000000, 5))
+    assert grouped['status'] == 'VERIFIED', grouped
+    assert all(type(v.get('hardlinkGroup','')) is str for v in grouped['manifest'].values())
+    for tree in (a,b):
+        for number in range(128): (tree/('many-'+str(number))).unlink()
     original_read = os.read
     with mock.patch.object(m.os, 'read', side_effect=PermissionError('failed read')):
         unknown()
