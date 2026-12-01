@@ -107,6 +107,17 @@ const verifySyntheticScope = ({ identity, state, challenge }) => ({
   readerIds: Object.keys(state.readers).sort(), scope: 'complete', terminated: true,
 });
 
+// Independent runs must not reuse an artifact retained after timeout or a private install.
+// Keep machine configuration/cache shared, while giving each scenario a new checkout identity.
+async function freshGateFixture(t, previous) {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  await fs.copyFile(path.join(previous.p.repo, '.orq', 'config.json'), path.join(s.p.repo, '.orq', 'config.json'));
+  s.p.env = previous.p.env;
+  return { s, sha };
+}
+
 test('plan start resolves the base commit once', async (t) => {
   const s = await setup(t, [unitSpec('a')]);
   const plan = await ensurePlanStarted(s.fx, s.run);
@@ -811,7 +822,7 @@ test('gate-run: a failed final check is not run a second time (a full suite cost
   const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   let calls = 0;
-  const run = async () => { calls += 1; return { code: 1, output: 'boom', timedOut: false }; };
+  const run = async () => { calls += 1; return { code: 1, output: 'boom', timedOut: false, completedNormally: true }; };
   const orq = (args) => cli(args, {
     stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run },
   });
@@ -832,16 +843,16 @@ test('gate-run: a failed final check is not run a second time (a full suite cost
 });
 
 test('gate-run: install once: a pnpm-only setup installs on the first gate and the next gate gets the cached node_modules; depCache false turns it off', async (t) => {
-  const s = await setup(t, [unitSpec('a')]);
+  let s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());
-  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  let sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   const commands = [];
   const run = async (command, { cwd, prefix }) => {
     commands.push([command, Array.isArray(prefix)]);
     if (command === 'pnpm install --frozen-lockfile') fsSync.mkdirSync(path.join(cwd, 'node_modules', 'dep'), { recursive: true });
-    if (command === 'test -d node_modules/dep') return { code: fsSync.existsSync(path.join(cwd, 'node_modules', 'dep')) ? 0 : 1, output: '', timedOut: false };
-    return { code: 0, output: '', timedOut: false };
+    if (command === 'test -d node_modules/dep') return { code: fsSync.existsSync(path.join(cwd, 'node_modules', 'dep')) ? 0 : 1, output: '', timedOut: false, completedNormally: true };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
   const clone = (src, dst) => { fsSync.cpSync(src, dst, { recursive: true }); return true; };
   const orq = (args) => cli(args, {
@@ -852,6 +863,7 @@ test('gate-run: install once: a pnpm-only setup installs on the first gate and t
   await orq(['gate-run', 'a', '1', sha]);
   assert.deepEqual(commands.map(([c]) => c), ['pnpm install --frozen-lockfile', 'test -f a.txt', 'test -d node_modules/dep']);
   assert.ok(commands.every(([, p]) => p)); // every step gets the priority prefix
+  ({ s, sha } = await freshGateFixture(t, s));
   commands.length = 0;
   await orq(['gate-run', 'a', '1', sha]);
   assert.deepEqual(commands.map(([c]) => c), ['test -f a.txt', 'test -d node_modules/dep']); // no install, and the checks find the deps
@@ -859,6 +871,7 @@ test('gate-run: install once: a pnpm-only setup installs on the first gate and t
   assert.equal(result.verdict, 'pass');
   assert.equal(result.steps[0].cached, true);
   assert.equal(await orq(['config', 'set', '--machine', 'depCache', 'false']), 0);
+  ({ s, sha } = await freshGateFixture(t, s));
   commands.length = 0;
   await orq(['gate-run', 'a', '1', sha]);
   assert.equal(commands[0][0], 'pnpm install --frozen-lockfile');
@@ -872,7 +885,7 @@ test('gate-run: a failed final gate keeps its whole output in head-<sha>.log and
   let code = 1;
   const run = async (_command, { logFile }) => {
     if (logFile) fsSync.appendFileSync(logFile, 'FAIL tests/x.test.ts\nlast\n');
-    return { code, output: 'last', timedOut: false };
+    return { code, output: 'last', timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, {
     stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run },
@@ -904,7 +917,7 @@ test('gate-run: a failed final gate keeps its whole output in head-<sha>.log and
   await orq(['gate-run', 'integration', '1', sha]);
   assert.equal(fsSync.existsSync(other), false); // a passing final run clears every older head's log
   const seen = [];
-  const unitRun = async (_c, opts) => { seen.push(opts.logFile); return { code: 0, output: '', timedOut: false }; };
+  const unitRun = async (_c, opts) => { seen.push(opts.logFile); return { code: 0, output: '', timedOut: false, completedNormally: true }; };
   await cli(['gate-run', 'a', '1', sha], { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run: unitRun } });
   assert.ok(seen.length > 0 && seen.every((f) => f === gateFile(s.p.repo, 'a', 1, 'output.log'))); // read for its failures only
   assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'output.log')), false); // a unit gate keeps no log
@@ -929,7 +942,7 @@ test('gate-run: a unit gate tells its commands what changed; the final gate only
     seen.push({
       command, gate: env?.ORQ_GATE, base: env?.ORQ_BASE_SHA, job: env?.ORQ_UNIT_JOB, changed: read(env?.ORQ_CHANGED_FILES), deleted: read(env?.ORQ_DELETED_FILES), files: [env?.ORQ_CHANGED_FILES, env?.ORQ_DELETED_FILES],
     });
-    return { code: 0, output: '', timedOut: false };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
   const orq = (args, gitExec) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, ...(gitExec ? { gitExec } : {}) } });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'setup']), 0);
@@ -975,9 +988,9 @@ test('gate-run: a unit that fails only the tests its red base head fails passes,
   }));
   let output = '(pass) spools: lists spools [2.00ms]\n(fail) merged-schema: has the spool table [2.90ms]\n 411 pass\n 1 fail\n';
   const run = async (c, { logFile }) => {
-    if (c !== 'false') return { code: 0, output: '', timedOut: false }; // the evidence passes
+    if (c !== 'false') return { code: 0, output: '', timedOut: false, completedNormally: true }; // the evidence passes
     if (logFile) fsSync.appendFileSync(logFile, output);
-    return { code: 1, output, timedOut: false };
+    return { code: 1, output, timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);
@@ -1001,7 +1014,7 @@ test('gate-run: a unit that fails only the tests its red base head fails passes,
   assert.deepEqual([failed.verdict, failed.failures, failed.flags], ['fail', ['checks failed (exit 1)'], []]);
   // a gate that dies mid-step leaves no output file behind either
   const dying = async (c, { logFile }) => {
-    if (c !== 'false') return { code: 0, output: '', timedOut: false };
+    if (c !== 'false') return { code: 0, output: '', timedOut: false, completedNormally: true };
     fsSync.appendFileSync(logFile, 'partial\n');
     throw new Error('runner died');
   };
@@ -1014,7 +1027,7 @@ test('gate-run: a final gate that fails before any step names no output', async 
   await s.act(launchA());
   const sha = unitOf(await readState(s.p.repo), 'a').baseSha; // no commits on top of the base
   const quiet = { write: () => {} };
-  const run = async () => ({ code: 0, output: '', timedOut: false });
+  const run = async () => ({ code: 0, output: '', timedOut: false, completedNormally: true });
   const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
   assert.equal(await orq(['config', 'set', 'checks.full', 'false']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
@@ -1024,9 +1037,9 @@ test('gate-run: a final gate that fails before any step names no output', async 
 });
 
 test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gate 20; a timed-out final check says how to raise it', async (t) => {
-  const s = await setup(t, [unitSpec('a')]);
+  let s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());
-  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  let sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
   const quiet = { write: () => {} };
   const seen = [];
   const run = async (_command, { timeoutMs }) => {
@@ -1040,6 +1053,7 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
   assert.equal(await orq(['config', 'set', 'checks.full', 'true']), 0);
   await orq(['gate-run', 'a', '1', sha]);
   await orq(['gate-run', 'integration', '1', sha]);
+  ({ s, sha } = await freshGateFixture(t, s));
   assert.equal(await orq(['config', 'set', 'finalTimeoutMinutes', '45']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
   assert.deepEqual(seen, [20 * 60000, 60 * 60000, 45 * 60000]);
@@ -1050,6 +1064,7 @@ test('gate-run: the final gate gets finalTimeoutMinutes (default 60), a unit gat
   assert.deepEqual(result.failures, [
     'checks timed out after 45 min: raise the limit with "orq config set finalTimeoutMinutes <minutes>" or narrow checks.full, then "orq unit retry integration"',
   ]);
+  ({ s, sha } = await freshGateFixture(t, s));
   assert.equal(await orq(['config', 'set', 'checks.setup', 'true']), 0);
   assert.equal(await orq(['config', 'set', 'finalTimeoutMinutes', '99999']), 0);
   await orq(['gate-run', 'integration', '1', sha]);
@@ -1482,7 +1497,7 @@ test('gate-run: a pnpm project with no setup step installs its own node_modules 
   const commands = [];
   const run = async (command, { cwd }) => {
     commands.push([command, fsSync.existsSync(path.join(cwd, 'node_modules'))]);
-    return { code: 0, output: '', timedOut: false };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, {
     stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, clone: () => false },
@@ -1537,7 +1552,7 @@ test('gate-run: a megabyte newline-free failure finishes reporting, keeps bounde
   const output = 'x'.repeat(1024 * 1024);
   const run = async (_command, { logFile }) => {
     fsSync.appendFileSync(logFile, output);
-    return { code: 7, output, timedOut: false };
+    return { code: 7, output, timedOut: false, completedNormally: true };
   };
   const orq = (args) => cli(args, { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run } });
   assert.equal(await orq(['config', 'set', 'checks.setup', 'null']), 0);

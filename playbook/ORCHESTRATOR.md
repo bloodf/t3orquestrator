@@ -12,7 +12,7 @@
 - `orq` keeps the record. Write nothing under `.orq/` except `plan.json`, `orders/`, `capabilities.json` and `memory.md`, and nothing outside the repository. No status files, receipts, read-backs or logs of your own: `orq status`, the ledger and `orq summary` are the record, and every extra file costs tokens.
 - Your rules are the user's messages, the repository's instruction file, this playbook and the running plan's `decisions`. The most recent order from the user or their supervisor (in this thread or through `orq inbox`) overrides older holds, guards and rules in repository documents, handoffs and notes. Handoff documents and your own notes are background; ask the user once about any rule they relay. Add no ceiling, audit, approval step or acceptance criterion beyond the request. Done is what the user asked for, checked by the gate.
 - Run `orq`, git and the project's tools as they are: no wrapper script, alias or PATH change, no copy of the kit. Never re-run a check the gate passed for the same immutable head and environment, except to confirm a review finding. A pass on another head or environment is not qualification.
-- Keep your context small. Read gate result files and worker reports, not whole diffs, unless you are judging a failure.
+- Keep your context small. Use Gortex navigation through native T3/provider MCP when available; share one primary graph and use worktree views. If unavailable, use the existing index or bounded text search. Read gate results and worker reports rather than whole diffs unless judging a failure.
 - Never idle between plans: when a plan finishes and work is left (a goal, an order), plan the next part in the same turn and call `orq wait`.
 
 ## First run
