@@ -284,3 +284,21 @@ for bad in ['none', 'named-local', 'named-peer', 'listener', 'network', 'wrong-u
    except module['Invalid']:pass
 `);
 });
+
+test('only immutable authorized readonly CLOEXEC runtime handles survive descriptor preflight', () => {
+  injectedPython(`
+from unittest.mock import patch
+f=module['validate_fds'];g=f.__globals__
+for bad in ['none','writable','inheritable','foreign-owner','mutable','outside','replaced']:
+ info=SimpleNamespace(st_mode=stat.S_IFREG | (0o664 if bad=='mutable' else 0o644),st_uid=1000 if bad=='foreign-owner' else 0,st_dev=1,st_ino=2)
+ def flags(fd, operation):
+  if operation==g['fcntl'].F_GETFL:return os.O_RDWR if bad=='writable' else os.O_RDONLY
+  return 0 if bad=='inheritable' else g['fcntl'].FD_CLOEXEC
+ target='/root/private' if bad=='outside' else '/usr/lib/libffi.so'
+ with patch.object(g['os'],'listdir',lambda p:['3']),patch.object(g['os'],'fstat',lambda fd:info),patch.object(g['os'],'readlink',lambda p:target),patch.object(g['os'],'stat',lambda *a,**k:SimpleNamespace(st_dev=1,st_ino=3 if bad=='replaced' else 2)),patch.object(g['fcntl'],'fcntl',flags),patch.dict(g,check_root_owned_path=lambda p:None):
+  if bad=='none':f(1000, ['/usr'])
+  else:
+   try:f(1000,['/usr']);raise AssertionError('unsafe runtime fd accepted: '+bad)
+   except module['Invalid']:pass
+`);
+});

@@ -10,6 +10,7 @@ independent systemd deadline. Observed local placement is not that proof.
 
 import ctypes
 import errno
+import fcntl
 import json
 import pathlib
 import pwd
@@ -216,7 +217,7 @@ def installed():
     require(os.path.realpath(sys.executable) == os.path.realpath(INTERPRETER), "fixed-interpreter-required")
 
 
-def validate_fds(peer_uid=None):
+def validate_fds(peer_uid=None, runtime_roots=()):
     for name in os.listdir("/proc/self/fd"):
         fd = int(name)
         try:
@@ -225,7 +226,20 @@ def validate_fds(peer_uid=None):
             if error.errno == errno.EBADF:
                 continue
             raise
-        require(fd <= 2, "unexpected inherited descriptor")
+        if fd > 2:
+            # CPython/libffi may retain a runtime-library handle. It must be
+            # immutable, read-only and close-on-exec; never a payload descriptor.
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                    and not info.st_mode & 0o022
+                    and fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+                    and fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC,
+                    "unexpected inherited descriptor")
+            target = os.readlink("/proc/self/fd/" + str(fd))
+            require(any(target.startswith(root + "/") for root in runtime_roots), "descriptor outside runtime")
+            check_root_owned_path(target)
+            current = os.stat(target, follow_symlinks=False)
+            require((current.st_dev, current.st_ino) == (info.st_dev, info.st_ino), "runtime descriptor identity changed")
+            continue
         if stat.S_ISSOCK(info.st_mode):
             require(peer_uid is not None, "stdio socket needs authenticated caller")
             # Node implements subprocess pipes as anonymous Unix socketpairs.
@@ -606,8 +620,8 @@ def run(request):
     validate_request(request)
     installed()
     uid, gid = caller()
-    validate_fds(uid)
     profile = load_profile(request["runtimeProfile"], uid)
+    validate_fds(uid, profile["runtimeRoots"])
     for key in ("bytes", "inodes"):
         require(request["storage"][key] <= profile["max" + key.capitalize()], "storage exceeds profile")
     observed_scope = scope(profile, request, uid, gid)
