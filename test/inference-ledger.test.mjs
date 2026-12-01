@@ -1,4 +1,4 @@
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, chmodSync, mkdirSync, rmSync, readFileSync, writeFileSync, symlinkSync, renameSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,17 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { openInferenceLedger, provisionInferenceLedger, InferenceLedgerError } from '../lib/inference-ledger.mjs';
 import { createInferenceBridge } from '../lib/inference-bridge.mjs';
+
+const qualifiedRuntime = process.versions.node.split('.')[0] === '24';
+const test = (name, fn) => nodeTest(name, {
+  skip: qualifiedRuntime ? false : 'The root inference ledger requires the pinned Node 24 runtime',
+}, fn);
+nodeTest('an unqualified runtime refuses before accessing operational state', {
+  skip: qualifiedRuntime,
+}, () => {
+  assert.throws(() => provisionInferenceLedger({ directory: '/missing-inference-authority' }),
+    (e) => e instanceof InferenceLedgerError && e.code === 'configuration');
+});
 
 const uid = process.getuid();
 const bounds = { maxRows: 8, maxAccountOutstanding: 2, maxStorageBytes: 1048576, maxRecordBytes: 4096 };
