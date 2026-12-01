@@ -107,8 +107,9 @@ protect_init() {
   _me=$(id -u)
   # paths any process holds (open files, cwd, memory maps), made real
   if [ -d /proc/self ]; then
-    # A refused/failed process census is unknown, never an empty busy set.
-    find /proc -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' > "$PROTECT_WORK/processes" 2> "$PROTECT_WORK/keep.err" || return 1
+    # PID entries may disappear immediately. Enumerate kernel numeric names
+    # without statting each PID; a command failure is still unknown, not empty.
+    find /proc -mindepth 1 -maxdepth 1 -name '[0-9]*' > "$PROTECT_WORK/processes" 2> "$PROTECT_WORK/keep.err" || return 1
     if ! grep -qxF "/proc/$$" "$PROTECT_WORK/processes"; then
       echo 'process census omitted the cleanup process' > "$PROTECT_WORK/keep.err"
       return 1

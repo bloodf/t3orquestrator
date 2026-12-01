@@ -616,3 +616,18 @@ test('Linux cleanup refuses a failed process census instead of deleting held or 
     assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
   }
 });
+
+
+test('Linux census tolerates process exit during enumeration without ignoring command failure', { skip: process.platform !== 'linux' }, (t) => {
+  const w = world(t);
+  const bin = path.join(w.dir, 'churn-bin');
+  fs.mkdirSync(bin);
+  const finder = path.join(bin, 'find');
+  fs.writeFileSync(finder, '#!/bin/sh\nif [ "$1" = /proc ]; then\n  for arg in "$@"; do\n    [ "$arg" != -type ] || { echo "find: process exited before stat" >&2; exit 1; }\n  done\nfi\nexec /usr/bin/find "$@"\n');
+  fs.chmodSync(finder, 0o755);
+  for (const script of ['tmp-churn.sh', 'disk-clean.sh']) {
+    const result = w.run(script, { PATH: `${bin}:${process.env.PATH}`, MAINT_CHURN_ROOTS: w.temp, DRY: '1' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(w.temp, 'old-scratch', 'f'), 'utf8'), 'x');
+  }
+});
