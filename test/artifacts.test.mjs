@@ -111,6 +111,24 @@ test('closed readers still require fresh exact host scope evidence, never litera
   }
 });
 
+test('foreground cleanup still honors an explicitly supplied scope verifier', async (t) => {
+  const f = allocated(t);
+  for (const verifyScope of [() => { throw new Error('host refusal'); }, () => true,
+    (r) => ({ ...attestation(r), commit: 'b'.repeat(40) })]) {
+    let checked = false;
+    let removed = false;
+    const result = await dispose(f, { foregroundCompleted: () => true,
+      verifyCheckout: () => { checked = true; }, verifyScope,
+      remove: () => { removed = true; } });
+    assert.equal(checked, true);
+    assert.ok(result.error);
+    assert.equal(removed, false);
+    assert.equal(fs.existsSync(f.dir), true);
+  }
+  assert.equal((await dispose(f, { foregroundCompleted: () => true,
+    verifyCheckout: () => {}, verifyScope: attestation })).removed, true);
+});
+
 test('verified disposal uses exact durable identity, then permits a new generation without losing old bindings', async (t) => {
   const f = allocated(t);
   const token = acquireArtifactReader(f.repo, f.dir, f.identity.id);
