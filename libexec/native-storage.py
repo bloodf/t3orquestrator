@@ -63,6 +63,7 @@ MISSING_PROOFS = (
     "trusted-runtime-recursive-readonly-mount-readback",
     "minimal-devices-no-host-paths-sockets-or-inherited-writable-descriptors",
     "empty-supplementary-groups-all-capabilities-dropped-no-new-privs",
+    "kernel-denial-of-workload-descendant-ptrace",
     "durable-root-owned-lease-namespace-pins-and-crash-reconciliation",
     "all-namespace-descendants-drained-before-identity-checked-normal-unmount",
     "outer-runner-aggregate-bounded-streaming-output",
@@ -308,6 +309,17 @@ def caller():
     require(uid > 0 and gid > 0 and account.pw_gid == gid
             and account.pw_name == os.environ.get("SUDO_USER"), "sudo caller/passwd mismatch")
     return uid, gid
+
+
+def require_ptrace_policy():
+    # The signer and its children share a UID. Descendants must not inspect the
+    # signer's memory, even though hostile processes outside the job are excluded.
+    try:
+        with open('/proc/sys/kernel/yama/ptrace_scope', 'rb') as stream:
+            policy = stream.read(16)
+    except OSError as error:
+        raise Invalid('signer-ptrace-policy-unavailable') from error
+    require(policy in (b'1', b'2', b'3', b'1\n', b'2\n', b'3\n'), 'signer-ptrace-policy-unqualified')
 
 
 def command(argv, **kwargs):
@@ -621,6 +633,7 @@ def run(request):
     installed()
     uid, gid = caller()
     profile = load_profile(request["runtimeProfile"], uid)
+    require_ptrace_policy()
     validate_fds(uid, profile["runtimeRoots"])
     for key in ("bytes", "inodes"):
         require(request["storage"][key] <= profile["max" + key.capitalize()], "storage exceeds profile")

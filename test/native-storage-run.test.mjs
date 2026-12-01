@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runStorageGate } from '../lib/native-storage-run.mjs';
 import { consumeStorageResultHeader } from '../lib/native-storage-result.mjs';
+import { spawnSync } from 'node:child_process';
 
 const options = () => ({ repo: "/owned/project '$(touch /escape)",
   headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), runtimeProfile: 'native-pilot',
@@ -20,6 +21,20 @@ function signed(command, overrides = {}) {
 const proved = (code = 0) => ({ code, timedOut: false, output: '{"verdict":"pass"}',
   scope: { limitsVerified: true }, drain: { verified: true } });
 
+test('pinned Node flag prevents a workload signal from opening the signer inspector', () => {
+  const script = `const inspector=require('node:inspector');if(process.execArgv.includes('--disable-sigusr1'))process.on('SIGUSR1',()=>{});process.kill(process.pid,'SIGUSR1');setTimeout(()=>{process.exitCode=inspector.url()?13:0},150)`;
+  const run = (flags) => spawnSync(process.execPath, [...flags, '--inspect-port=127.0.0.1:0', '-e', script], {
+    env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8', timeout: 3000, maxBuffer: 16384,
+  });
+  const vulnerable = run([]);
+  assert.ifError(vulnerable.error);
+  assert.equal(vulnerable.status, 13, 'control detects SIGUSR1 inspector activation');
+  const hardened = run(['--disable-sigusr1']);
+  assert.ifError(hardened.error);
+  assert.equal(hardened.status, 0);
+  assert.doesNotMatch(hardened.stderr, /Debugger listening/);
+});
+
 test('one enforced scope contains the stream producer and fixed installed whole-gate job', async () => {
   let calls = 0;
   const request = options();
@@ -35,6 +50,7 @@ test('one enforced scope contains the stream producer and fixed installed whole-
     assert.ok(command.includes("'/owned/project '\\''$(touch /escape)'"));
     assert.match(command, /native-storage-job\.mjs/);
     assert.ok(command.includes('/usr/local/lib/orq/runtime/bin/node'));
+    assert.ok(command.includes('--disable-sigusr1'));
     assert.match(command, /\/usr\/bin\/sudo -n \/usr\/bin\/python3 -I -B \/usr\/local\/libexec\/orq\/native-storage\.py run$/);
     assert.equal((command.match(/sudo/g) ?? []).length, 1);
     o.onOutput(signed(command));

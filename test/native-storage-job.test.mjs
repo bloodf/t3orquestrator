@@ -142,6 +142,16 @@ test('CLI main bounds header, rejects target overrides and emits only advisory f
   }
 });
 
+test('CLI refuses to hold a signing key without the pinned inspector-disable flag', () => {
+  const r = spawnSync(process.execPath, [new URL('../lib/native-storage-job.mjs', import.meta.url).pathname], {
+    input: '{}\n', encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' }, timeout: 3000, maxBuffer: 4096,
+  });
+  assert.ifError(r.error);
+  assert.equal(r.status, 125);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /native-storage-signer-debugger-not-disabled/);
+});
+
 async function runMainFixture(f, extra = {}) {
   const { input: _input, targetDirectory, ...specification } = f.request(extra);
   const raw = [], wire = [];

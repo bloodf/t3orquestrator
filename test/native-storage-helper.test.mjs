@@ -80,6 +80,30 @@ test('native storage plan fixes internal caches and discards inherited environme
   }
 });
 
+test('signer isolation requires kernel denial of descendant ptrace before any job state', () => {
+  injectedPython(`
+import io
+from unittest.mock import patch
+guard = module['require_ptrace_policy']
+for policy in [b'1', b'2\\n', b'3\\n']:
+ with patch('builtins.open', lambda *a: io.BytesIO(policy)): guard()
+for policy in [b'0\\n', b'', b'garbage', b'1 ' * 20, b'4\\n']:
+ with patch('builtins.open', lambda *a: io.BytesIO(policy)):
+  try: guard(); raise AssertionError('unqualified policy admitted')
+  except module['Invalid']: pass
+with patch('builtins.open', side_effect=OSError('missing')):
+ try: guard(); raise AssertionError('unknown policy admitted')
+ except module['Invalid']: pass
+g = module['run'].__globals__
+with patch.dict(g, installed=lambda: None, caller=lambda: (1000, 1000), load_profile=lambda *a: {}):
+ with patch('builtins.open', lambda *a: io.BytesIO(b'0\\n')), patch.object(g['tempfile'], 'mkdtemp', side_effect=AssertionError('state created')):
+  try:
+   module['run']({'protocol': module['PROTOCOL'], 'runtimeProfile': 'node22', 'storage': {'bytes': 8, 'inodes': 8}, 'job': {'argv': ['/usr/bin/node']}})
+   raise AssertionError('unqualified signer admitted')
+  except module['Invalid'] as e: assert 'ptrace' in str(e)
+`);
+});
+
 test('native storage rejects unknown fields including root paths and forged proofs', () => {
   for (const field of ['uid', 'gid', 'mountPath', 'cleanupPath', 'cgroupPlacementVerified', 'profilePath', 'env']) {
     const input = request();
