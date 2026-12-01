@@ -102,6 +102,10 @@ canon_target() {
 }
 
 protect_init() {
+  if [ -e "${T3ORQ_HOME:-$HOME/.t3orq}/maintenance.hold" ] || [ -L "${T3ORQ_HOME:-$HOME/.t3orq}/maintenance.hold" ]; then
+    echo 'maintenance held: nothing deleted' >&2
+    return 1
+  fi
   PROTECT_WORK=$1
   _home=${T3ORQ_HOME:-$HOME/.t3orq}
   _me=$(id -u)

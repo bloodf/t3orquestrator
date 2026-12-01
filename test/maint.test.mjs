@@ -197,6 +197,26 @@ test('keepPaths: reads the worktree from thread show when thread list leaves it 
   assert.deepEqual(await keepPaths(k.ctx), ['/p/one', '/wt/one-1', '/wt/one-2']);
 });
 
+test('persistent maintenance hold blocks low-disk launch, installation and cleanup protection initialization', async (t) => {
+  const dir = tmp(t);
+  const hold = path.join(dir, 'maintenance.hold');
+  fs.writeFileSync(hold, 'user hold\n');
+  const env = { ...process.env, T3ORQ_HOME: dir };
+  const ctx = { env, now: () => NOW };
+  let starts = 0;
+  assert.equal(await startCleanup(ctx, { spawnClean: () => { starts++; } }), false);
+  assert.equal(starts, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'maint-clean.json')), false);
+  assert.match(install({ env, exec: () => { throw new Error('must not change schedules'); } })[0], /maintenance held/);
+  const guard = spawnSync('/bin/sh', ['-c', '. "$1"; protect_init', 'hold-test', path.join(KIT, 'maint/protect.sh')], { env, encoding: 'utf8' });
+  assert.equal(guard.status, 1);
+  assert.match(guard.stderr, /maintenance held: nothing deleted/);
+  assert.equal(fs.readFileSync(hold, 'utf8'), 'user hold\n');
+  fs.unlinkSync(hold);
+  assert.equal(await startCleanup(ctx, { spawnClean: () => { starts++; } }), true);
+  assert.equal(starts, 1);
+});
+
 test('startCleanup starts one run at most once an hour', async (t) => {
   const dir = tmp(t);
   let clock = NOW;

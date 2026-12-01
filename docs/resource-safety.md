@@ -20,7 +20,7 @@ For a bounded read-only inventory, use `orq storage usage <absolute owned roots.
 
 ## Hold new allocation when capacity is unknown
 
-Required storage readings fail closed. Storage and pressure holds stop new unit and final gates. Existing gates can drain. Hysteresis releases strictly above its stated boundary. One machine lock serializes low-disk maintenance starts. Docker pruning is off unless `MAINT_DOCKER=1` is explicitly supplied.
+Required storage readings fail closed. Storage and pressure holds stop new unit and final gates. Existing gates can drain. Hysteresis releases strictly above its stated boundary. One machine lock serializes low-disk maintenance starts. `$T3ORQ_HOME/maintenance.hold` (default `~/.t3orq/maintenance.hold`) blocks new low-disk cleanup launches, schedule installation and both cleanup scripts. The marker is never removed automatically. It does not terminate maintenance already running. Docker pruning is off unless `MAINT_DOCKER=1` is explicitly supplied.
 
 Machine `resourceBudget` is opt-in and does not raise existing caps. It accepts `enabled`, optional `requireEnforcement`, a `capacity` pool with positive integer `cpu`, `ramBytes` and `pids`, and `profiles` for `worker`, `review`, `decision` and `gate`. Each qualified profile needs an evidence reference, compute requirements and absolute storage destinations with reserved `bytes` and `inodes`.
 
