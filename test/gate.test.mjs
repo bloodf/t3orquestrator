@@ -20,8 +20,8 @@ function fakeGit(over = {}) {
     changedFiles: () => [{ status: 'A', path: 'lib/a.mjs' }],
     addedLines: () => [],
     removedLines: () => [],
-    addDetachedWorktree: (...a) => { calls.push(['add', ...a]); },
-    removeWorktree: (...a) => { calls.push(['remove', ...a]); },
+    addDetachedWorktree: (...a) => { calls.push(['add', ...a]); fsSync.mkdirSync(a[1]); },
+    removeWorktree: (...a) => { calls.push(['remove', ...a]); fsSync.rmSync(a[1], { recursive: true }); },
     ...over,
   };
   return git;
@@ -39,16 +39,31 @@ function fakeRun(script) {
   return { run, calls };
 }
 
-const WORKDIR = path.join(os.tmpdir(), 'orq-gate-never-exists');
+// Scripted runners spawn no processes. This test host adapter checks the exact request before attesting.
+const verifiedTestScope = ({ identity, state, challenge }) => {
+  assert.equal(identity.owner.pid, process.pid);
+  assert.ok(identity.owner.start);
+  assert.match(identity.commit, /^[0-9a-f]{40}$/);
+  assert.equal(fsSync.statSync(identity.path).ino, state.directory.ino);
+  assert.ok(Object.values(state.readers).every((r) => r.phase === 'released'));
+  return { challenge, artifactId: identity.id, path: identity.path, commit: identity.commit,
+    owner: identity.owner, directory: state.directory, readerIds: Object.keys(state.readers).sort(),
+    scope: 'complete', terminated: true };
+};
 
 const gate = async (over = {}) => {
+  const repo = fsSync.realpathSync(fsSync.mkdtempSync(path.join(os.tmpdir(), 'orq-gate-script-')));
+  const workDir = path.join(repo, '.orq', 'gate', 'unit');
   const f = fakeRun(over.script || {});
   const git = over.git || fakeGit();
-  const r = await runGate({
-    repo: '/repo', baseSha: BASE, headSha: HEAD, workDir: WORKDIR,
-    unit: unit(), checks: { setup: null, unit: null }, run: f.run, now: () => 0, ...over, git,
-  });
-  return { ...r, calls: f.calls, gitCalls: git.calls };
+  try {
+    const r = await runGate({
+      repo, baseSha: BASE, headSha: HEAD, workDir,
+      unit: unit(), checks: { setup: null, unit: null }, run: f.run, now: () => 0,
+      verifyArtifactScope: verifiedTestScope, ...over, git,
+    });
+    return { ...r, calls: f.calls, gitCalls: git.calls, repo, workDir };
+  } finally { fsSync.rmSync(repo, { recursive: true, force: true }); }
 };
 
 test('in-path unit with passing evidence passes, runs in the fresh worktree', async () => {
@@ -57,9 +72,9 @@ test('in-path unit with passing evidence passes, runs in the fresh worktree', as
   assert.deepEqual(r.failures, []);
   assert.equal(r.headSha, HEAD);
   assert.deepEqual(r.calls.map((c) => c.command), ['ev']);
-  assert.equal(r.calls[0].cwd, WORKDIR);
-  assert.deepEqual(r.gitCalls.filter((c) => c[0] !== 'commitsAhead'), [['add', '/repo', WORKDIR, HEAD], ['remove', '/repo', WORKDIR]]);
-  assert.deepEqual(r.gitCalls[0], ['commitsAhead', '/repo', BASE, HEAD]);
+  assert.equal(r.calls[0].cwd, r.workDir);
+  assert.deepEqual(r.gitCalls.filter((c) => c[0] !== 'commitsAhead'), [['add', r.repo, r.workDir, HEAD], ['remove', r.repo, r.workDir]]);
+  assert.deepEqual(r.gitCalls[0], ['commitsAhead', r.repo, BASE, HEAD]);
 });
 
 test('shas must be full 40-hex ids', async () => {
@@ -207,9 +222,7 @@ test('no-evidence when nothing proves the unit; no worktree is made when nothing
 test('the worktree is removed when a command throws, and the error surfaces', async () => {
   const git = fakeGit();
   const run = async () => { throw new Error('spawn exploded'); };
-  await assert.rejects(runGate({
-    repo: '/repo', baseSha: BASE, headSha: HEAD, workDir: WORKDIR, unit: unit(), checks: { setup: null, unit: null }, git, run,
-  }), /spawn exploded/);
+  await assert.rejects(gate({ git, run }), /spawn exploded/);
   assert.equal(git.calls.at(-1)[0], 'remove');
 });
 
@@ -217,7 +230,7 @@ test('a removal failure after the steps ran keeps the verdict and names what was
   const git = fakeGit({ removeWorktree: () => { throw new Error('cannot remove'); } });
   const r = await gate({ git });
   assert.equal(r.verdict, 'pass');
-  assert.equal(r.cleanup, 'cannot remove');
+  assert.equal(r.cleanup, 'artifact retained: cannot remove');
 });
 
 test('steps record name, code, duration from the injected clock and a 15-line tail', async () => {
@@ -383,12 +396,13 @@ async function realWork(t, committed, untracked = {}, baseFiles = {}) {
   sh(wt, 'commit', '-m', 'work');
   const headSha = sh(wt, 'rev-parse', 'HEAD');
   await put(untracked);
-  return { git, repo, baseSha, headSha, workDir: path.join(root, 'gate-wd'), wt };
+  await fs.mkdir(path.join(repo, '.orq', 'gate'), { recursive: true });
+  return { git, repo, baseSha, headSha, workDir: path.join(repo, '.orq', 'gate', 'u1'), wt };
 }
 
 const real = (w, evidence, over = {}) => runGate({
   repo: w.repo, baseSha: w.baseSha, headSha: w.headSha, workDir: w.workDir, unit: unit({ evidence }),
-  checks: { setup: null, unit: null }, git: w.git, run: defaultRun, ...over,
+  checks: { setup: null, unit: null }, git: w.git, run: defaultRun, verifyArtifactScope: verifiedTestScope, ...over,
 });
 
 test('end to end: real commit with real evidence passes and the workDir is removed', async (t) => {
@@ -431,34 +445,33 @@ test('a registration left behind by a crashed gate (directory gone) does not blo
   await assert.rejects(fs.stat(w.workDir));
 });
 
-test('a registered worktree left behind by a crashed gate does not block the next gate', async (t) => {
+test('a registered worktree left behind by a crashed gate blocks replacement and preserves its source', async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
   gitAt(w, 'worktree', 'add', '--detach', w.workDir, w.headSha);
   await fs.writeFile(path.join(w.workDir, 'stray.txt'), 'junk');
-  const r = await real(w, 'test -f lib/a.mjs && test ! -f stray.txt');
-  assert.equal(r.verdict, 'pass');
-  await assert.rejects(fs.stat(w.workDir));
+  await assert.rejects(real(w, 'test -f lib/a.mjs && test ! -f stray.txt'), /path already exists/);
+  assert.equal(await fs.readFile(path.join(w.workDir, 'stray.txt'), 'utf8'), 'junk');
+  assert.ok(w.git.listWorktrees(w.repo).some((v) => v.path === w.workDir));
 });
 
 test('an unrelated plain directory at workDir is refused and left alone', async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
-  await fs.mkdir(w.workDir);
+  await fs.mkdir(w.workDir, { recursive: true });
   await fs.writeFile(path.join(w.workDir, 'keep.txt'), 'mine');
-  await assert.rejects(real(w, 'true'), (e) => e.message === `workDir exists and is not a worktree: ${w.workDir}`);
+  await assert.rejects(real(w, 'true'), /path already exists/);
   await fs.stat(path.join(w.workDir, 'keep.txt'));
 });
 
-test('a leftover gate directory is preserved while a new gate runs beside it', async (t) => {
+test('a leftover gate directory is preserved and prevents another build', async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
   const workDir = path.join(w.repo, '.orq', 'gate', 'u1');
   await fs.mkdir(path.join(workDir, 'node_modules', 'x'), { recursive: true });
   await fs.writeFile(path.join(workDir, 'node_modules', 'x', 'junk.js'), 'junk');
-  const r = await real(w, 'test -f lib/a.mjs && test ! -d node_modules', { workDir });
-  assert.equal(r.verdict, 'pass', JSON.stringify(r.failures));
+  await assert.rejects(real(w, 'test -f lib/a.mjs && test ! -d node_modules', { workDir }), /path already exists/);
   assert.equal(await fs.readFile(path.join(workDir, 'node_modules/x/junk.js'), 'utf8'), 'junk');
 });
 
-test('a leftover in .orq/gate/ that cannot be cleared (an orphaned step still owns it) is left alone and the gate runs beside it', async (t) => {
+test('a leftover in .orq/gate/ owned by an orphaned step blocks another build', async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
   const workDir = path.join(w.repo, '.orq', 'gate', 'u1');
   const locked = path.join(workDir, 'locked');
@@ -466,17 +479,15 @@ test('a leftover in .orq/gate/ that cannot be cleared (an orphaned step still ow
   await fs.writeFile(path.join(locked, 'busy.txt'), 'in use');
   await fs.chmod(locked, 0o555); // its content cannot be removed
   try {
-    const r = await real(w, 'test -f lib/a.mjs && test ! -d locked && pwd', { workDir });
-    assert.equal(r.verdict, 'pass', JSON.stringify(r));
-    assert.match(r.steps[0].tail, new RegExp(`/\\.orq/gate/u1\\.gate-${process.pid}-\\d+$`));
-    await fs.stat(path.join(locked, 'busy.txt')); // the old directory was not fought over
-    assert.deepEqual(await fs.readdir(path.dirname(workDir)), ['u1']); // its own checkout is removed
+    await assert.rejects(real(w, 'test -f lib/a.mjs && test ! -d locked && pwd', { workDir }), /path already exists/);
+    assert.equal(await fs.readFile(path.join(locked, 'busy.txt'), 'utf8'), 'in use');
+    assert.deepEqual(await fs.readdir(path.dirname(workDir)), ['u1']);
   } finally {
     await fs.chmod(locked, 0o755); // or the temporary directory cannot be removed
   }
 });
 
-test('a checkout that cannot be removed (a step left files nobody can delete) loses no verdict and does not block the next gate', { skip: process.getuid?.() === 0 }, async (t) => {
+test('a checkout that cannot be removed loses no verdict and blocks another build', { skip: process.getuid?.() === 0 }, async (t) => {
   const w = await realWork(t, { 'lib/a.mjs': 'x\n' });
   const workDir = path.join(w.repo, '.orq', 'gate', 'u1');
   const locked = path.join(workDir, 'locked');
@@ -485,10 +496,8 @@ test('a checkout that cannot be removed (a step left files nobody can delete) lo
     assert.equal(first.verdict, 'pass', JSON.stringify(first));
     assert.match(first.cleanup, /git worktree failed/);
     await fs.stat(path.join(locked, 'busy.txt')); // still there, and still a registered worktree
-    const second = await real(w, 'test -f lib/a.mjs && test ! -d locked && pwd', { workDir });
-    assert.equal(second.verdict, 'pass', JSON.stringify(second));
-    assert.equal(second.cleanup, undefined);
-    assert.match(second.steps[0].tail, new RegExp(`/\\.orq/gate/u1\\.gate-${process.pid}-\\d+$`));
+    await assert.rejects(real(w, 'test -f lib/a.mjs && test ! -d locked && pwd', { workDir }), /previous allocation is unresolved/);
+    await fs.stat(path.join(locked, 'busy.txt'));
   } finally {
     await fs.chmod(locked, 0o755).catch(() => {}); // or the temporary directory cannot be removed
   }
@@ -502,7 +511,7 @@ test('a leftover in .orq/gate/ that is a symlink to elsewhere is refused and its
   await fs.mkdir(path.join(w.repo, '.orq', 'gate'), { recursive: true });
   const workDir = path.join(w.repo, '.orq', 'gate', 'u1');
   await fs.symlink(elsewhere, workDir);
-  await assert.rejects(real(w, 'true', { workDir }), (e) => e.message === `workDir exists and is not a worktree: ${workDir}`);
+  await assert.rejects(real(w, 'true', { workDir }), /path already exists/);
   await fs.stat(path.join(elsewhere, 'keep.txt'));
 });
 
@@ -598,15 +607,15 @@ test('install cache: a hit skips setup, a miss runs setup and publishes, a faile
   assert.equal(a.verdict, 'pass');
   assert.deepEqual(a.calls.map((c) => c.command), ['ev', 'chk']); // no install
   assert.deepEqual([a.steps[0].name, a.steps[0].cached, a.steps[0].tail], ['setup', true, `node_modules from the install cache (${'f'.repeat(12)})`]);
-  assert.deepEqual(hit.seen, [['restore', WORKDIR]]);
+  assert.deepEqual(hit.seen, [['restore', a.workDir]]);
   const miss = cache(false);
   const b = await gate({ checks: { setup: 'pnpm install', unit: 'chk' }, depCache: miss });
   assert.deepEqual(b.calls.map((c) => c.command), ['pnpm install', 'ev', 'chk']);
-  assert.deepEqual(miss.seen, [['restore', WORKDIR], ['publish', WORKDIR]]);
+  assert.deepEqual(miss.seen, [['restore', b.workDir], ['publish', b.workDir]]);
   const broken = cache(false);
   const c = await gate({ checks: { setup: 'pnpm install', unit: 'chk' }, depCache: broken, script: { 'pnpm install': [{ code: 1, output: 'ERR' }] } });
   assert.equal(c.setupFailed, true);
-  assert.deepEqual(broken.seen, [['restore', WORKDIR]]);
+  assert.deepEqual(broken.seen, [['restore', c.workDir]]);
 });
 
 test('defaultRun bounds newline-free tails and preserves the full log and exact exit', { timeout: 10000 }, async (t) => {

@@ -40,7 +40,7 @@ test('descriptor validation requires explicit complete inputs and toolchain', as
   await assert.rejects(loadProjectConfig(file), /checks.reuse/);
 });
 
-test('exact PASS reuses only an independent check and persists no env secrets', async (t) => {
+test('exact PASS reuses only an in-memory independent check and persists nothing', async (t) => {
   const f = await fixture(t);
   let calls = 0;
   const run = async () => { calls++; return pass; };
@@ -51,7 +51,8 @@ test('exact PASS reuses only an independent check and persists no env secrets', 
   assert.equal(first.checkReceipt.reused, false);
   assert.equal(second.checkReceipt.reused, true);
   assert.equal(second.checkReceipt.provenance.kind, 'independent-gate-check');
-  assert.equal(JSON.stringify(await fs.readFile(path.join(f.root, `${first.checkReceipt.key}.json`), 'utf8')).includes('never-persist-me'), false);
+  await assert.rejects(fs.readdir(f.root), /ENOENT/);
+  assert.equal(JSON.stringify(second).includes('never-persist-me'), false);
   await check.execute('other command', f.options, run);
   assert.equal(calls, 2);
 });
@@ -95,22 +96,13 @@ test('failed, timed-out, incomplete and missing input executions cannot publish 
   assert.equal((await check.execute('true', f.options, async () => pass)).checkReceipt, undefined);
 });
 
-test('failed prior receipt and worker or full-scope provenance never satisfy a unit check', async (t) => {
+test('fresh controllers and full scopes cannot consume another invocation result', async (t) => {
   const f = await fixture(t);
-  const check = reuse(f);
-  const first = await check.execute('true', f.options, async () => pass);
-  const file = path.join(f.root, `${first.checkReceipt.key}.json`);
-  for (const mutate of [
-    (r) => { r.verdict = 'FAIL'; },
-    (r) => { r.complete = false; },
-    (r) => { r.provenance.kind = 'worker-evidence'; },
-    (r) => { r.provenance.scope = JSON.stringify({ kind: 'full' }); },
-  ]) {
-    const receipt = JSON.parse(await fs.readFile(file, 'utf8'));
-    mutate(receipt);
-    await fs.writeFile(file, JSON.stringify(receipt));
-    const r = await check.execute('true', f.options, async () => pass);
-    assert.equal(r.checkReceipt.reused, false);
+  await reuse(f).execute('true', f.options, async () => pass);
+  for (const check of [reuse(f), reuse(f, { scope: { kind: 'full', unit: 'u1' } })]) {
+    let calls = 0;
+    await check.execute('true', f.options, async () => { calls++; return pass; });
+    assert.equal(calls, 1);
   }
 });
 
@@ -147,4 +139,18 @@ test('integrated gate reuses explicit checks but reruns author evidence and unre
   assert.equal(third.verdict, 'pass');
   assert.equal(third.steps.find((s) => s.name === 'checks').checkReceipt, undefined);
   assert.equal(commands.at(-1), 'echo mandatory');
+});
+
+test('persistent PASS files cannot authorize a fresh independent gate', async (t) => {
+  const f = await fixture(t);
+  const first = await reuse(f).execute('true', f.options, async () => pass);
+  await fs.mkdir(f.root, { recursive: true });
+  await fs.writeFile(path.join(f.root, `${first.checkReceipt.key}.json`), JSON.stringify({
+    version: 1, key: first.checkReceipt.key, verdict: 'PASS', complete: true,
+    provenance: first.checkReceipt.provenance,
+  }));
+  let calls = 0;
+  const result = await reuse(f).execute('true', f.options, async () => { calls++; return { ...pass, code: 1 }; });
+  assert.equal(calls, 1);
+  assert.equal(result.code, 1);
 });
