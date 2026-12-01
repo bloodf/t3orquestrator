@@ -143,6 +143,7 @@ def case():
             yield f
         for p in (binary.parent.parent,binary.parent): p.chmod(0o700)
 
+def process(f,pid): return next(p for p in f.processes if p.pid==pid)
 def run(f,binary=BINARY): return observe(binary,_io=f)
 def refuses(f,code=None):
     try: run(f)
@@ -194,8 +195,8 @@ with case() as f:
         runtimeFileBound=True,unauthenticatedStatus=401,authenticatedStatus=200,projects=0,gaps=list(g['GAPS']))
     assert 'secret' not in json.dumps(obs)
     assert not any(k in obs for k in ('ready','qualified','capacityReleased'))
-    assert f.processes[0].signals==['terminate','wait']
-    assert f.processes[1].signals==['wait','wait']
+    assert process(f,9001).signals==['terminate','wait']
+    assert process(f,9002).signals==['wait','wait']
     assert (f.path('/work')/'backend-output').read_bytes()==f.server_output
     for p in (f.path('/work/t3/userdata/settings.json'),f.path('/work/backend-output')):
         assert stat.S_IMODE(p.stat().st_mode)==0o600
@@ -276,7 +277,7 @@ with case() as f:
 with case() as f:
     f.stubborn=True
     obs=run(f)
-    assert f.processes[0].signals==['terminate','kill','wait']
+    assert process(f,9001).signals==['terminate','kill','wait']
 `);
 });
 
@@ -285,8 +286,8 @@ test('runtime pid mismatch refuses without targeting recorded pid; missing runti
 with case() as f:
     f.runtime_pid=12345
     refuses(f,'runtime-binding-failed')
-    assert [p.pid for p in f.processes]==[9001,9002]
-    assert f.processes[0].signals==['terminate','wait']
+    assert [p.pid for p in f.processes]==[9002,9001]
+    assert process(f,9001).signals==['terminate','wait']
 with case() as f:
     f.runtime_missing=True
     obs=run(f)
@@ -308,7 +309,7 @@ with case() as f:
     reads=0
     def noisy(fd,size):
         global reads
-        if f.processes and fd==f.processes[0].stdout.fileno():
+        if any(p.pid==9001 and fd==p.stdout.fileno() for p in f.processes):
             reads+=1
             return b'x'*8192
         return original(fd,size)
@@ -329,7 +330,7 @@ with case() as f:
         return original(args,**kw)
     f.popen=fail_issuer
     refuses(f,'backend-observation-failed')
-    assert f.processes[0].signals==['terminate','wait']
+    assert not f.processes  # Auth start failed before any server was launched.
 with case() as f:
     with patch.object(os,'geteuid',lambda:0):
         refuses(f,'unprivileged-caller-required')
@@ -371,5 +372,21 @@ with patch.object(socket,'create_connection',return_value=sock), \
     try: g['_http']('/api/projects',None,12)
     except Error as e: assert str(e)=='http-deadline'
     else: assert False
+`);
+});
+
+
+test('local auth initialization exits and is reaped before the fresh server starts', () => {
+  python(String.raw`
+with case() as f:
+    original=f.popen
+    def ownership(args,**kw):
+        if args[1]=='serve':
+            assert [p.pid for p in f.processes]==[9002], 'server and auth must never overlap'
+            assert f.processes[0].done and f.processes[0].signals==['wait']
+        return original(args,**kw)
+    f.popen=ownership
+    assert run(f)['authenticatedStatus']==200
+    assert [p.pid for p in f.processes]==[9002,9001]
 `);
 });

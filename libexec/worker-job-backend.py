@@ -216,12 +216,13 @@ def observe_backend(binary_path, *, _io=None):
             _require(io_.clock() < deadline, 'observation-deadline')
             drain(server, MAX_OUTPUT)
             _require(server.poll() is None, 'server-exited')
-        server = spawn(['serve', '--base-dir', BASE, '--host', '127.0.0.1', '--port', str(PORT)])
-        # Local auth may initialize fresh identity; it is not a vendor-account login.
+        # The local CLI and server claim the same home ownership database.
+        # Complete and reap local auth initialization before starting the server.
+        # This is not a vendor-account login.
         issuer = spawn(['auth', 'session', 'issue', '--token-only', '--ttl', '2m', '--base-dir', BASE])
         raw_token = bytearray()
         while True:
-            alive()
+            _require(io_.clock() < deadline, 'observation-deadline')
             raw_token.extend(drain(issuer, MAX_TOKEN, True))
             _require(len(raw_token) <= MAX_TOKEN, 'auth-output-too-large')
             if issuer.poll() is not None:
@@ -232,6 +233,7 @@ def observe_backend(binary_path, *, _io=None):
         _require(len(raw_token) <= MAX_TOKEN and re.fullmatch(rb'[A-Za-z0-9_.~+/-]{16,4095}\n?', raw_token),
                  'malformed-auth-token')
         token = raw_token.decode('ascii').strip()
+        server = spawn(['serve', '--base-dir', BASE, '--host', '127.0.0.1', '--port', str(PORT)])
         def request(path, bearer=None):
             alive()
             status, body = io_.http(path, bearer, min(deadline, io_.clock()+2))
