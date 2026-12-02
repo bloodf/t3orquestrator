@@ -69,10 +69,22 @@ test('native refusal reconciliation preserves its evidence and refuses an artifa
   assert.equal(await start(['inspect', intent.threadId], ctx), 0);
   assert.equal(output.outcome, 'native-refusal-verified');
   assert.equal((await listLeases(dir)).length, 1);
+  const recoveryFile = path.join(p.repo, '.orq', 'start-recovery', `${intent.threadId}.json`);
+  await writeJsonAtomic(recoveryFile, { sentinel: 'preserve existing data' });
+  await assert.rejects(start(['reconcile', intent.threadId], ctx), /conflicting native-refusal evidence/);
+  assert.equal((await listLeases(dir)).length, 1);
+  assert.deepEqual(await readJson(recoveryFile), { sentinel: 'preserve existing data' });
+  await fs.rename(recoveryFile, `${recoveryFile}.kept`);
   assert.equal(await start(['reconcile', intent.threadId], ctx), 0);
   assert.equal(output.outcome, 'native-refusal-reconciled');
   assert.deepEqual(await listLeases(dir), []);
-  const saved = await readJson(path.join(p.repo, '.orq', 'start-recovery', `${intent.threadId}.json`));
+  const saved = await readJson(recoveryFile);
   assert.deepEqual(saved.originalReservation, intent);
   assert.equal(saved.artifact.archiveHash, 'test-pinned-artifact');
+  const bytes = await fs.readFile(recoveryFile, 'utf8');
+  // Recreate only the lease to model response loss after evidence persistence.
+  await writeLease(dir, intent);
+  artifact = { ...artifact, observedAt: Date.now() };
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 0);
+  assert.equal(await fs.readFile(recoveryFile, 'utf8'), bytes);
 });
