@@ -13,12 +13,6 @@ orq gate-artifacts preserve <unit> --json
 
 Preserved data continues to consume disk. This command does not authorize deleting it, release an uncertain T3 start, qualify a failed check or resume a stopped controller. Commands must honor the existing cooperating foreground contract and finish their children. This is not a kernel drain receipt. An explicitly supplied scope verifier cannot be bypassed with foreground completion.
 
-For a first allocation made by v0.23.0, completion may be recovered from its existing native result:
-
-```sh
-orq gate-artifacts preserve <unit> --receipt .orq/units/<unit>/gate-1.json --json
-```
-
-The compatibility path requires a unique allocation, matching committed head, released readers owned by the original invocation, bounded normal step results and the exact native dirty-checkout retention diagnostic. That diagnostic was emitted only after foreground completion and reader closure were checked. Another unit's result, a timeout, generic errors, later allocations or missing evidence refuse preservation. A PID disappearing or a caller assertion supplies no proof. Cooperative records do not protect against another process of the same user forging them.
+Old allocations without durable completion remain held. A historical dirty-checkout diagnostic cannot prove that an explicit host verifier was absent. Gate JSON, normal step codes, a PID disappearing or a caller assertion cannot supply the missing proof. There is no receipt-adoption or force flag. Keep the old worktree and records intact. Cooperative records do not protect against another process of the same user forging them.
 
 A crash during movement remains uncertain, keeps all data and blocks further allocation. Do not edit the journal, force-remove a worktree or clear its lock to retry. Exit 4 reports a preservation refusal; inspect the retained evidence before taking another action.

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readGateArtifact, preserveGateArtifact, reserveGateArtifact } from '../lib/artifacts.mjs';
-import { gateArtifacts, legacyGateCompletion } from '../lib/commands/gate-artifacts.mjs';
+import { gateArtifacts } from '../lib/commands/gate-artifacts.mjs';
 import { run } from '../lib/cli.mjs';
 
 const gateURL = new URL('../lib/gate.mjs', import.meta.url).href;
@@ -94,33 +94,15 @@ test('unknown completion and an explicit host verifier cannot use foreground pre
   }
 });
 
-test('a matching native first-allocation legacy result permits preservation without deleting data', async (t) => {
-  const f = fixture(t, { legacy: true });
-  assert.equal(await gateArtifacts(['preserve', 'unit', '--receipt', f.receipt], f.ctx), 0);
-  const record = readGateArtifact(f.repo, f.dir);
-  assert.equal(record.state.phase, 'preserved');
-  assert.equal(record.state.completion.receipt, f.receipt);
-  assert.equal(fs.readFileSync(path.join(record.state.preservedPath, 'source.txt'), 'utf8'), 'dirty');
-});
-
-test('legacy proof refuses mismatched heads, uncertain steps, generic errors and later allocations', (t) => {
-  const f = fixture(t, { legacy: true });
-  const record = readGateArtifact(f.repo, f.dir);
-  const original = JSON.parse(fs.readFileSync(f.receipt));
-  for (const change of [
-    (r) => { r.headSha = 'b'.repeat(40); },
-    (r) => { r.cleanup = 'gate process scope termination is unverified'; },
-    (r) => { r.steps[0].timedOut = true; },
-    (r) => { r.steps = []; },
-  ]) {
-    const altered = structuredClone(original); change(altered);
-    fs.writeFileSync(f.receipt, JSON.stringify(altered));
-    assert.throws(() => legacyGateCompletion(f.repo, f.dir, record, f.receipt), /does not prove/);
+test('legacy receipts cannot bypass missing completion or an explicit host verifier', async (t) => {
+  for (const verifier of [false, true]) {
+    const f = fixture(t, { legacy: true, verifier });
+    assert.equal(await gateArtifacts(['preserve', 'unit'], f.ctx), 4);
+    assert.match(f.output(), /bound foreground completion proof is unavailable/);
+    assert.equal(readGateArtifact(f.repo, f.dir).state.phase, 'retained');
+    assert.equal(fs.readFileSync(path.join(f.dir, 'node_modules', 'kept'), 'utf8'), 'dependency');
+    await assert.rejects(gateArtifacts(['preserve', 'unit', '--receipt', f.receipt], f.ctx), /unknown option/);
   }
-  fs.writeFileSync(f.receipt, JSON.stringify(original));
-  fs.writeFileSync(path.join(f.slot, 'identities', 'older.json'), '{}');
-  assert.throws(() => legacyGateCompletion(f.repo, f.dir, record, f.receipt), /later allocation/);
-  assert.equal(readGateArtifact(f.repo, f.dir).state.phase, 'retained');
 });
 
 test('an interrupted move retains durable uncertainty and cannot allocate another gate', async (t) => {
