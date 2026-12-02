@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.
+
 ### Fixed
 
 - Plan archive no longer recursively removes gate scratch outside its artifact lifecycle. Retained and unowned directories, allocation records, private installs and source remain intact through archive and interrupted-archive retries. Integration removal also refuses ignored content and uses non-force Git removal. See #21; this prevents further deletion and does not restore previously deleted scratch.

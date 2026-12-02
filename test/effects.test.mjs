@@ -18,6 +18,7 @@ import {
   cancelStartReservation, confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
+import { readGateArtifact } from '../lib/artifacts.mjs';
 import { readLines } from '../lib/store.mjs';
 import { gateFile, gateLeasesDir } from '../lib/paths.mjs';
 import { run as rawCli } from '../lib/cli.mjs';
@@ -1575,4 +1576,48 @@ test('gate-run: a megabyte newline-free failure finishes reporting, keeps bounde
   assert.ok(Buffer.byteLength(unitText) < 36 * 1024);
   assert.ok((await fs.stat(path.join(s.p.repo, unit.output))).size >= 1024 * 1024);
   assert.equal(fsSync.existsSync(gateFile(s.p.repo, 'a', 1, 'report.json')), false);
+});
+
+for (const id of ['a', 'integration']) test(`unique gate allocation retries ${id} without adopting or moving UNKNOWN scratch`, async (t) => {
+  const s = await setup(t, [unitSpec('a')], { checks: { full: 'test -f a.txt' } });
+  await s.act(launchA());
+  const sha = await toPassed(s, 'a', { 'a.txt': 'A\n' });
+  await s.act({ type: 'integrate', unit: 'a' });
+  const head = id === 'integration' ? (await readState(s.p.repo)).plan.integrationHead : sha;
+  const quiet = { write() {} };
+  const ctx = { stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo };
+  // Stand in for an old runner without durable foreground completion, then retain private bytes.
+  assert.equal(await cli(['gate-run', id, '1', head], { ...ctx, deps: { run: async () => ({ code: 0, output: '' }) } }), 0);
+  const old = path.join(s.p.repo, '.orq', 'gate', id);
+  await fs.writeFile(path.join(old, 'private-uncommitted.txt'), 'irreplaceable\n');
+  const oldInode = (await fs.stat(old)).ino;
+  const before = readGateArtifact(s.p.repo, old);
+  assert.equal(before.state.phase, 'retained');
+  assert.equal(await cli(['config', 'set', 'gateAllocation', 'unique'], ctx), 0);
+
+  const paths = [];
+  for (const attempt of [2, 3]) {
+    assert.equal(await cli(['gate-run', id, String(attempt), head], ctx), 0);
+    const result = JSON.parse(await fs.readFile(gateFile(s.p.repo, id, attempt, 'json'), 'utf8'));
+    assert.equal(result.verdict, 'pass');
+    assert.equal(result.headSha, head);
+    assert.match(result.checkoutPath, new RegExp(`^\\.orq/gate/${id}-allocation-[0-9a-f-]{36}$`));
+    const fresh = path.join(s.p.repo, result.checkoutPath);
+    assert.equal(readGateArtifact(s.p.repo, fresh).state.phase, 'disposed');
+    paths.push(fresh);
+    assert.deepEqual(readGateArtifact(s.p.repo, old), before);
+    assert.equal((await fs.stat(old)).ino, oldInode);
+    assert.equal(await fs.readFile(path.join(old, 'private-uncommitted.txt'), 'utf8'), 'irreplaceable\n');
+    assert.ok(git.listWorktrees(s.p.repo).some((w) => w.path === old));
+    assert.equal(git.headSha(old), head);
+  }
+  assert.notEqual(paths[0], paths[1]);
+
+  // A fresh name never bypasses admission or an explicitly supplied scope verifier.
+  assert.equal(await rawCli(['gate-run', id, '4', head], ctx), 4);
+  assert.equal(await cli(['gate-run', id, '4', head], { ...ctx, deps: { verifyArtifactScope: async () => { throw new Error('host scope unknown'); } } }), 0);
+  const refused = JSON.parse(await fs.readFile(gateFile(s.p.repo, id, 4, 'json'), 'utf8'));
+  assert.match(refused.cleanup, /host scope unknown/);
+  assert.equal(readGateArtifact(s.p.repo, path.join(s.p.repo, refused.checkoutPath)).state.phase, 'retained');
+  assert.deepEqual(readGateArtifact(s.p.repo, old), before);
 });

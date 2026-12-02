@@ -156,3 +156,17 @@ test('continuous needs checks.full: the head that passes it moves the base', () 
   assert.equal(setConfigValue(on, 'checks.full', 'make test', 'project').checks.full, 'make test');
   assert.equal(setConfigValue(full, 'checks.full', 'null', 'project').checks.full, null); // other modes: as before
 });
+
+test('gateAllocation is an explicit project-only choice and clearing restores stable paths', async () => {
+  assert.equal((await loadProjectConfig(await tmpFile())).gateAllocation, undefined);
+  for (const value of ['stable', 'unique']) {
+    assert.equal(setConfigValue({}, 'gateAllocation', value, 'project').gateAllocation, value);
+    assert.equal((await loadProjectConfig(await tmpFile(JSON.stringify({ gateAllocation: value })))).gateAllocation, value);
+  }
+  assert.deepEqual(setConfigValue({ gateAllocation: 'unique' }, 'gateAllocation', 'null', 'project'), {});
+  for (const bad of ['../scratch', 'force', '', true]) {
+    assert.throws(() => setConfigValue({}, 'gateAllocation', bad, 'project'), /gateAllocation/);
+    await assert.rejects(loadProjectConfig(await tmpFile(JSON.stringify({ gateAllocation: bad }))), /gateAllocation/);
+  }
+  assert.throws(() => setConfigValue({}, 'gateAllocation', 'unique', 'machine'), /unknown machine config key/);
+});
