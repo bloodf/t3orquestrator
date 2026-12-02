@@ -342,7 +342,7 @@ test('R1: recordResult keeps the last 10 gate results per job class, newest last
   assert.deepEqual(reg.models[key].results.implement[0], { at: 2, pass: true });
 });
 
- test('fresh capabilities retire historical and user models and harvest cannot revive them', () => {
+test('fresh capabilities retire historical and user models and harvest cannot revive them', () => {
   let r = merge(emptyRegistry(), { providers: [provider('a', ['old'])] }).registry;
   r.models['a::old'].source = 'history';
   r.models['a::old'].cooldownUntil = 9000;
@@ -358,4 +358,4 @@ test('R1: recordResult keeps the last 10 gate results per job class, newest last
   r.models['a::old'].available = true;
   r = merge(r, { providers: [provider('a', [])] }).registry;
   assert.equal(r.models['a::old'].available, false);
- });
+});
