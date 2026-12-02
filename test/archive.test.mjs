@@ -209,6 +209,25 @@ test('archive refuses ignored integration content before moving any plan state',
   assert.equal(await exists(orqPath(p, 'archiving.json')), false);
 });
 
+test('archive never classifies a clean branched gate allocation as a disposable worker worktree', async (t) => {
+  const { p } = await finished(t);
+  const gate = orqPath(p, 'gate', 'a');
+  await fs.rmdir(gate);
+  const sha = sh(p.repo, 'rev-parse', 'orq/p1/a-a1');
+  const identity = reserveGateArtifact(p.repo, gate, sha);
+  sh(p.repo, 'worktree', 'add', gate, 'orq/p1/a-a1');
+  activateGateArtifact(p.repo, gate, identity.id);
+  acquireArtifactReader(p.repo, gate, identity.id);
+  retainGateArtifact(p.repo, gate, identity.id);
+  const before = await fs.stat(gate);
+  const record = readGateArtifact(p.repo, gate);
+  const r = await orq(['plan', 'archive'], p);
+  assert.equal(r.code, 0, r.err);
+  assert.equal((await fs.stat(gate)).ino, before.ino);
+  assert.deepEqual(readGateArtifact(p.repo, gate), record);
+  assert.equal(sh(gate, 'branch', '--show-current'), 'orq/p1/a-a1');
+});
+
 test('archive removes leftover leases of this project with a note', async (t) => {
   const { p } = await finished(t);
   const dir = path.join(p.home, 'leases');
