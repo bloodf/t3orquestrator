@@ -91,11 +91,12 @@ test('plist: calendar times only, never RunAtLoad, low priority I/O, escaped val
 
 test('install: launchd on macOS (bootout then bootstrap, same labels as before), crontab on Linux, dry run changes nothing', (t) => {
   const home = tmp(t);
+  const env = { PATH: '/bin', T3ORQ_HOME: path.join(home, 'orq') };
   fs.mkdirSync(path.join(home, 'Library', 'LaunchAgents'), { recursive: true });
   const calls = [];
   const exec = (cmd, args, opts) => { calls.push([cmd, ...args, opts?.input ?? '']); return { code: cmd === 'crontab' && args[0] === '-l' ? 0 : 0, stdout: cmd === 'crontab' ? '5 * * * * other\n' : '', stderr: '' }; };
   const mac = install({
-    platform: 'darwin', host: 'mac', env: { PATH: '/bin' }, exec, home, uid: 501,
+    platform: 'darwin', host: 'mac', env, exec, home, uid: 501,
   });
   assert.equal(mac.length, 2);
   assert.ok(fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'com.t3orq.disk-clean.plist')));
@@ -103,35 +104,35 @@ test('install: launchd on macOS (bootout then bootstrap, same labels as before),
     ['launchctl', 'bootout', 'gui/501/com.t3orq.disk-clean'], ['launchctl', 'bootstrap', 'gui/501']]);
   calls.length = 0;
   const linux = install({
-    platform: 'linux', host: 'storm', env: { PATH: '/bin', T3ORQ_HOME: '/h/o' }, exec,
+    platform: 'linux', host: 'storm', env, exec,
   });
   assert.match(linux[0], /installed cron entries \(0 earlier orq-maint lines replaced\)/);
   assert.equal(calls[1][0], 'crontab');
   assert.match(calls[1][2], /^5 \* \* \* \* other\n.*tmp-churn.*\n.*disk-clean/s);
   calls.length = 0;
   const dry = install({
-    platform: 'linux', host: 'storm', env: { PATH: '/bin' }, exec, dryRun: true,
+    platform: 'linux', host: 'storm', env, exec, dryRun: true,
   });
   assert.equal(dry[0], 'would install crontab:');
   assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['crontab', '-l']]); // read only
-  assert.throws(() => install({ platform: 'win32', env: {}, exec }), /not supported/);
+  assert.throws(() => install({ platform: 'win32', env, exec }), /not supported/);
   const broken = (cmd, args) => (args[0] === '-l' ? { code: 1, stdout: '', stderr: 'crontab: permission denied' } : assert.fail('must not write'));
-  assert.throws(() => install({ platform: 'linux', host: 'h', env: {}, exec: broken }), /crontab -l failed/); // never a crontab without the user's lines
+  assert.throws(() => install({ platform: 'linux', host: 'h', env, exec: broken }), /crontab -l failed/); // never a crontab without the user's lines
   const none = [];
   install({
-    platform: 'linux', host: 'h', env: {}, exec: (cmd, args, o) => { none.push(o?.input); return args[0] === '-l' ? { code: 1, stdout: '', stderr: 'no crontab for u' } : { code: 0 }; },
+    platform: 'linux', host: 'h', env, exec: (cmd, args, o) => { none.push(o?.input); return args[0] === '-l' ? { code: 1, stdout: '', stderr: 'no crontab for u' } : { code: 0 }; },
   });
   assert.match(none[1], /orq-maint tmp-churn/);
   // a plist with the same label that orq did not write is backed up first
   const plistFile = path.join(home, 'Library', 'LaunchAgents', 'com.t3orq.tmp-churn.plist');
   fs.writeFileSync(plistFile, '<plist>hand made</plist>');
   const again = install({
-    platform: 'darwin', host: 'mac', env: { PATH: '/bin' }, exec, home, uid: 501, now: () => 42,
+    platform: 'darwin', host: 'mac', env, exec, home, uid: 501, now: () => 42,
   });
   assert.equal(fs.readFileSync(`${plistFile}.bak-42`, 'utf8'), '<plist>hand made</plist>');
   assert.ok(again.some((l) => l.includes('kept as')));
   assert.equal(install({
-    platform: 'darwin', host: 'mac', env: { PATH: '/bin' }, exec, home, uid: 501, now: () => 43,
+    platform: 'darwin', host: 'mac', env, exec, home, uid: 501, now: () => 43,
   }).some((l) => l.includes('kept as')), false); // our own plist is simply replaced
 });
 
