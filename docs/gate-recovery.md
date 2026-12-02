@@ -29,7 +29,7 @@ orq unit retry integration
 orq wait
 ```
 
-Use the real unit id instead of `integration` for a unit retry. Each admitted gate chooses a framework-generated `.orq/gate/<unit>-allocation-<uuid>` path. The unit, attempt and immutable head stay bound to its ordinary gate lease, descriptors and reporting. Capacity, pressure and storage admission still apply. No arbitrary path or caller-supplied completion proof is accepted.
+Use the real unit id instead of `integration` for a unit retry. Each admitted gate chooses a framework-generated `.orq/gate/<unit>-allocation-<uuid>` path. The existing lease still authorizes the project, unit, immutable head and process; logical attempt reporting and check descriptors are unchanged. Capacity, pressure and storage admission still apply. No arbitrary path or caller-supplied completion proof is accepted.
 
 The result's `checkoutPath` and gate log identify the selected scratch; they alone do not prove allocation, completion or drain. Inspect a retained new allocation with `orq gate-artifacts inspect <unit>-allocation-<uuid> --json`. Old directories, identities, readers, UNKNOWN lifecycle and failures remain untouched. A fresh passing check is not acceptance of an old allocation. Existing explicit scope verifiers still control disposal of the new checkout.
 
