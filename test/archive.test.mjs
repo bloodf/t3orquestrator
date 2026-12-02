@@ -6,6 +6,8 @@ import { run } from '../lib/cli.mjs';
 import { archivePlan } from '../lib/archive.mjs';
 import { commit, readState } from '../lib/ledger.mjs';
 import { listLeases, writeLease } from '../lib/leases.mjs';
+import { removeUnitWorktrees, pruneIntegrated } from '../lib/worktree-cleanup.mjs';
+import { createGit, defaultExec } from '../lib/git.mjs';
 import { reserveGateArtifact, activateGateArtifact, retainGateArtifact,
   acquireArtifactReader, readGateArtifact } from '../lib/artifacts.mjs';
 import {
@@ -221,6 +223,13 @@ test('archive never classifies a clean branched gate allocation as a disposable 
   retainGateArtifact(p.repo, gate, identity.id);
   const before = await fs.stat(gate);
   const record = readGateArtifact(p.repo, gate);
+  const attempts = [];
+  const fx = { cwd: p.repo, env: p.env, git: createGit({ exec: defaultExec }),
+    removeDetached: (_cwd, dir) => { attempts.push(dir); },
+    removeNow: (_cwd, dir) => { attempts.push(dir); return { ok: true }; } };
+  assert.equal(await removeUnitWorktrees(fx, 'a'), 0);
+  assert.deepEqual(await pruneIntegrated(fx), { paths: [], removed: 0, kept: [] });
+  assert.deepEqual(attempts, []);
   const r = await orq(['plan', 'archive'], p);
   assert.equal(r.code, 0, r.err);
   assert.equal((await fs.stat(gate)).ino, before.ino);
