@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fresh T3 capabilities retire unadvertised models, including historical and user-added entries. Local launch preflight rejects retired models before reserving resources.
+- `orq start inspect|reconcile` exposes pending starts and reconciles one matching successor. A reviewed native desktop model-selection refusal also supports narrow reconciliation when its exact unchanged artifact and original route are verified; unknown outcomes keep their slots.
+- `orq gate-artifacts inspect|preserve` preserves a completed checkout with all dirty, staged, untracked and ignored bytes before another gate uses its path. Missing completion and explicit host-verifier requirements remain held. Legacy gate diagnostics do not authorize recovery.
+- Maintenance installer tests use an isolated ORQ home so a real host maintenance hold stays effective without contaminating the fixture.
+
 ### Added
 
 - Disk space and inodes: every poll measures free bytes and free inodes of orq's home, T3's worktrees, the temp dir and the pnpm/bun stores (plus `storageRoots`). Under 10% free bytes or inodes on any of them holds new launches like pressure (gates keep draining) and starts one cleanup run, at most once an hour. The least free shares are published in the peer status and shown as `disk=<n>%free inodes=<n>%free`. Machine config `storage` sets the limits or turns it off.
