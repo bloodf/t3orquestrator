@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readGateArtifact, preserveGateArtifact, reserveGateArtifact } from '../lib/artifacts.mjs';
 import { gateArtifacts, legacyGateCompletion } from '../lib/commands/gate-artifacts.mjs';
+import { run } from '../lib/cli.mjs';
 
 const gateURL = new URL('../lib/gate.mjs', import.meta.url).href;
 const gitURL = new URL('../lib/git.mjs', import.meta.url).href;
@@ -48,7 +49,8 @@ function fixture(t, { completed = true, verifier = false, legacy = false } = {})
   `], { encoding: 'utf8' });
   assert.equal(child.status, 0, child.stderr);
   let output = '';
-  const ctx = { cwd: repo, env: { ORQ_HOME: path.join(repo, 'machine') }, deps: {}, stdout: { write(s) { output += s; } } };
+  const ctx = { cwd: repo, env: { T3ORQ_HOME: path.join(repo, 'machine') }, deps: {},
+    stdout: { write(s) { output += s; } }, stderr: { write(s) { assert.fail(s); } } };
   return { repo, dir, head, base, slot, receipt, git, ctx, output: () => output };
 }
 
@@ -57,7 +59,7 @@ test('preservation keeps staged, dirty, untracked and ignored bytes and permits 
   const before = readGateArtifact(f.repo, f.dir);
   assert.equal(before.state.completion.requiresScopeVerifier, false);
   const index = f.git('-C', f.dir, 'show', ':source.txt');
-  assert.equal(await gateArtifacts(['preserve', 'unit', '--json'], f.ctx), 0);
+  assert.equal(await run(['gate-artifacts', 'preserve', 'unit', '--json'], f.ctx), 0);
   const saved = JSON.parse(f.output()).path;
   assert.equal(fs.readFileSync(path.join(saved, 'source.txt'), 'utf8'), 'dirty');
   assert.equal(f.git('-C', saved, 'show', ':source.txt'), index);
