@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Plan archive no longer recursively removes gate scratch outside its artifact lifecycle. Retained and unowned directories, allocation records, private installs and source remain intact through archive and interrupted-archive retries. Integration removal also refuses ignored content and uses non-force Git removal. See #21; this prevents further deletion and does not restore previously deleted scratch.
 - Fresh T3 capabilities retire unadvertised models, including historical and user-added entries. Local launch preflight rejects retired models before reserving resources.
 - `orq start inspect|reconcile` exposes pending starts and reconciles one matching successor. A reviewed native desktop model-selection refusal also supports narrow reconciliation when its exact unchanged artifact and original route are verified; unknown outcomes keep their slots.
 - `orq gate-artifacts inspect|preserve` preserves a completed checkout with all dirty, staged, untracked and ignored bytes before another gate uses its path. Missing completion and explicit host-verifier requirements remain held. Legacy gate diagnostics do not authorize recovery.

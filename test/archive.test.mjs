@@ -6,6 +6,10 @@ import { run } from '../lib/cli.mjs';
 import { archivePlan } from '../lib/archive.mjs';
 import { commit, readState } from '../lib/ledger.mjs';
 import { listLeases, writeLease } from '../lib/leases.mjs';
+import { removeUnitWorktrees, pruneIntegrated } from '../lib/worktree-cleanup.mjs';
+import { createGit, defaultExec } from '../lib/git.mjs';
+import { reserveGateArtifact, activateGateArtifact, retainGateArtifact,
+  acquireArtifactReader, readGateArtifact } from '../lib/artifacts.mjs';
 import {
   makeProject, unitSpec, commitOn, sh,
 } from './support/project.mjs';
@@ -81,7 +85,7 @@ test('archive with a standing goal adds the goal: and next: lines; without one t
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out.split('\n').slice(-3).join('\n'),
     'goal: ship it\nnext: the goal is still open: plan its next part now and call "orq wait"; run "orq config set goal null" only when nothing of it is left to build\n');
-  assert.equal(r.out.split('\n').length, 6);
+  assert.equal(r.out.split('\n').length, 7);
 });
 
 test('archive with an unreadable config still exits 0 and says so after its normal lines', async (t) => {
@@ -93,10 +97,10 @@ test('archive with an unreadable config still exits 0 and says so after its norm
   const lines = r.out.split('\n');
   assert.equal(lines[0].startsWith('archived: plan p1'), true);
   assert.match(lines.at(-2), /^note: config unreadable: invalid config .*goal must be one clean line/);
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 6);
 });
 
-test('archive moves the plan state, keeps config and the branch, removes the worktree', async (t) => {
+test('archive moves plan state, keeps config, branch and gate scratch, removes the clean integration worktree', async (t) => {
   const { p } = await finished(t);
   const r = await orq(['plan', 'archive'], p);
   assert.equal(r.code, 0, r.err);
@@ -104,11 +108,13 @@ test('archive moves the plan state, keeps config and the branch, removes the wor
     'archived: plan p1 (1 integrated, 2 not) -> .orq/archive/p1/',
     'integration branch kept: orq/p1/integration',
     'note: 2 units were not integrated: b, c',
+    `note: kept worktree ${orqPath(p, 'gate', 'a')}: artifact ownership or lifecycle is missing or ambiguous`,
     '',
   ].join('\n'));
-  for (const f of ['plan.json', 'ledger.jsonl', 'units', 'orders', 'reviews.json', 'summary.md', 'integration', 'gate']) {
+  for (const f of ['plan.json', 'ledger.jsonl', 'units', 'orders', 'reviews.json', 'summary.md', 'integration']) {
     assert.equal(await exists(orqPath(p, f)), false, f);
   }
+  assert.equal(await exists(orqPath(p, 'gate', 'a')), true);
   for (const f of ['plan.json', 'ledger.jsonl', 'units/a/gate-1.json', 'orders/a.md', 'reviews.json', 'summary.md', 'archive.json']) {
     assert.equal(await exists(orqPath(p, 'archive', 'p1', f)), true, f);
   }
@@ -152,6 +158,85 @@ test('archive refuses an integration worktree with uncommitted changes', async (
   assert.equal(await exists(orqPath(p, 'ledger.jsonl')), true);
 });
 
+test('archive retains unknown gate allocations, private installs and legacy scratch unchanged', async (t) => {
+  const { p } = await finished(t);
+  const gate = orqPath(p, 'gate', 'a');
+  await fs.rmdir(gate); // Replace only the empty fixture directory.
+  const identity = reserveGateArtifact(p.repo, gate, p.baseSha);
+  sh(p.repo, 'worktree', 'add', '--detach', gate, p.baseSha);
+  activateGateArtifact(p.repo, gate, identity.id);
+  acquireArtifactReader(p.repo, gate, identity.id); // Deliberately remains uncertain.
+  retainGateArtifact(p.repo, gate, identity.id);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), 'private-install/\n');
+  await fs.mkdir(path.join(gate, 'private-install'));
+  await fs.writeFile(path.join(gate, 'private-install', 'keep'), 'ignored private bytes');
+  await fs.writeFile(path.join(gate, 'source-recovery.txt'), 'untracked source bytes');
+  await fs.writeFile(path.join(gate, 'shared.txt'), 'staged bytes');
+  sh(gate, 'add', 'shared.txt');
+  await fs.writeFile(path.join(gate, 'shared.txt'), 'working bytes');
+  const legacy = orqPath(p, 'gate', 'unowned-legacy');
+  await fs.mkdir(legacy);
+  await fs.writeFile(path.join(legacy, 'keep'), 'no disposal proof');
+  const outside = path.join(p.root, 'outside-source');
+  await fs.writeFile(outside, 'outside bytes');
+  await fs.symlink(outside, path.join(legacy, 'borrowed'));
+  const inode = await fs.stat(gate);
+  const record = await readGateArtifact(p.repo, gate);
+  const r = await orq(['plan', 'archive'], p);
+  assert.equal(r.code, 0, r.err);
+  assert.equal((await fs.stat(gate)).ino, inode.ino);
+  assert.equal(await fs.readFile(path.join(gate, 'private-install', 'keep'), 'utf8'), 'ignored private bytes');
+  assert.equal(await fs.readFile(path.join(gate, 'source-recovery.txt'), 'utf8'), 'untracked source bytes');
+  assert.equal(await fs.readFile(path.join(gate, 'shared.txt'), 'utf8'), 'working bytes');
+  assert.equal(sh(gate, 'show', ':shared.txt'), 'staged bytes');
+  assert.equal(await fs.readFile(path.join(legacy, 'keep'), 'utf8'), 'no disposal proof');
+  assert.equal(await fs.readlink(path.join(legacy, 'borrowed')), outside);
+  assert.equal(await fs.readFile(outside, 'utf8'), 'outside bytes');
+  assert.deepEqual(await readGateArtifact(p.repo, gate), record);
+  assert.match(sh(p.repo, 'worktree', 'list', '--porcelain'), new RegExp(`worktree ${gate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`));
+});
+
+test('archive refuses ignored integration content before moving any plan state', async (t) => {
+  const { p } = await finished(t);
+  const integration = orqPath(p, 'integration');
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), 'archive-private.env\n');
+  const file = path.join(integration, 'archive-private.env');
+  await fs.writeFile(file, 'not known disposable');
+  const r = await orq(['plan', 'archive'], p);
+  assert.equal(r.code, 4, r.out);
+  assert.match(r.err, /ignored|uncommitted/);
+  assert.equal(await fs.readFile(file, 'utf8'), 'not known disposable');
+  assert.equal(await exists(orqPath(p, 'ledger.jsonl')), true);
+  assert.equal(await exists(orqPath(p, 'archive', 'p1')), false);
+  assert.equal(await exists(orqPath(p, 'archiving.json')), false);
+});
+
+test('archive never classifies a clean branched gate allocation as a disposable worker worktree', async (t) => {
+  const { p } = await finished(t);
+  const gate = orqPath(p, 'gate', 'a');
+  await fs.rmdir(gate);
+  const sha = sh(p.repo, 'rev-parse', 'orq/p1/a-a1');
+  const identity = reserveGateArtifact(p.repo, gate, sha);
+  sh(p.repo, 'worktree', 'add', gate, 'orq/p1/a-a1');
+  activateGateArtifact(p.repo, gate, identity.id);
+  acquireArtifactReader(p.repo, gate, identity.id);
+  retainGateArtifact(p.repo, gate, identity.id);
+  const before = await fs.stat(gate);
+  const record = readGateArtifact(p.repo, gate);
+  const attempts = [];
+  const fx = { cwd: p.repo, env: p.env, git: createGit({ exec: defaultExec }),
+    removeDetached: (_cwd, dir) => { attempts.push(dir); },
+    removeNow: (_cwd, dir) => { attempts.push(dir); return { ok: true }; } };
+  assert.equal(await removeUnitWorktrees(fx, 'a'), 0);
+  assert.deepEqual(await pruneIntegrated(fx), { paths: [], removed: 0, kept: [] });
+  assert.deepEqual(attempts, []);
+  const r = await orq(['plan', 'archive'], p);
+  assert.equal(r.code, 0, r.err);
+  assert.equal((await fs.stat(gate)).ino, before.ino);
+  assert.deepEqual(readGateArtifact(p.repo, gate), record);
+  assert.equal(sh(gate, 'branch', '--show-current'), 'orq/p1/a-a1');
+});
+
 test('archive removes leftover leases of this project with a note', async (t) => {
   const { p } = await finished(t);
   const dir = path.join(p.home, 'leases');
@@ -172,7 +257,13 @@ for (const step of STEPS) {
   test(`a crash at "${step}" freezes the project until archive is run again, and loses nothing`, async (t) => {
     const { p } = await finished(t);
     const ledger = await fs.readFile(orqPath(p, 'ledger.jsonl'));
+    const gate = orqPath(p, 'gate', 'a');
+    const inode = (await fs.stat(gate)).ino;
+    const sentinel = path.join(gate, 'retain-through-crash');
+    await fs.writeFile(sentinel, `gate bytes at ${step}`);
     await assert.rejects(archivePlan(ctxFor(p), { onStep: async (at) => { if (at === step) throw new Error(`crash at ${at}`); } }), /crash at/);
+    assert.equal(await fs.readFile(sentinel, 'utf8'), `gate bytes at ${step}`);
+    assert.equal((await fs.stat(gate)).ino, inode);
     assert.equal(await exists(orqPath(p, 'archiving.json')), true);
     for (const args of [['wait'], ['status'], ['unit', 'retry', 'b'], ['unit', 'drop', 'c'], ['review', 'start'], ['review', 'show'],
       ['summary'], ['plan', 'check'], ['route', '--job', 'review'], ['gate-run', 'a', '1', 'a'.repeat(40)]]) {
@@ -187,6 +278,8 @@ for (const step of STEPS) {
     }
     for (const f of ['ledger.jsonl', 'plan.json', 'archiving.json']) assert.equal(await exists(orqPath(p, f)), false, f);
     assert.deepEqual((await fs.readdir(orqPath(p, 'archive'))).sort(), ['p1']);
+    assert.equal(await fs.readFile(sentinel, 'utf8'), `gate bytes at ${step}`);
+    assert.equal((await fs.stat(gate)).ino, inode);
     assert.equal((await orq(['status'], p)).code, 0);
   });
 }
@@ -323,8 +416,10 @@ test('archive leaves worktrees on non-orq branches alone', async (t) => {
   const dir = addWorker(p, 'w1', 'feature/x');
   const r = await orq(['plan', 'archive'], p);
   assert.equal(r.code, 0, r.err);
-  assert.doesNotMatch(r.out, /worker worktrees|kept worktree/);
+  assert.doesNotMatch(r.out, /worker worktrees/);
+  assert.equal(r.out.includes(`kept worktree ${dir}:`), false);
   assert.equal(await exists(dir), true);
+  assert.equal(sh(dir, 'branch', '--show-current'), 'feature/x');
 });
 
 test('archive leaves the worktree of a unit dropped from this plan while T3 shows its thread running, and removes the others', async (t) => {
