@@ -99,25 +99,25 @@ test('merge: tier source precedence', () => {
   assert.equal(merge(reg, caps).registry.models[key].tier, 3);
 });
 
-test('merge: unlisted models become unavailable except user/history', () => {
+test('merge: unlisted models become unavailable regardless of origin', () => {
   const first = merge(emptyRegistry(), { providers: [provider('a', ['m-one', 'm-two', 'm-three', 'm-four'])] }).registry;
   first.models['a::m-three'].source = 'user';
   first.models['a::m-four'].source = 'history';
   const { registry, diff } = merge(first, { providers: [provider('a', ['m-one'])] });
   assert.equal(registry.models['a::m-one'].available, true);
   assert.equal(registry.models['a::m-two'].available, false);
-  assert.equal(registry.models['a::m-three'].available, true);
-  assert.equal(registry.models['a::m-four'].available, true);
-  assert.deepEqual(diff.modelsUnavailable, ['a::m-two']);
+  assert.equal(registry.models['a::m-three'].available, false);
+  assert.equal(registry.models['a::m-four'].available, false);
+  assert.deepEqual(diff.modelsUnavailable, ['a::m-four', 'a::m-three', 'a::m-two']);
   const again = merge(registry, { providers: [provider('a', ['m-one', 'm-two'])] }).registry;
   assert.equal(again.models['a::m-two'].available, true);
 });
 
-test('merge: empty model list leaves models untouched', () => {
+test('merge: empty model list retires previous models', () => {
   const first = merge(emptyRegistry(), { providers: [provider('a', ['m-one'])] }).registry;
   const { registry, diff } = merge(first, { providers: [provider('a', [])] });
-  assert.equal(registry.models['a::m-one'].available, true);
-  assert.deepEqual(diff.modelsUnavailable, []);
+  assert.equal(registry.models['a::m-one'].available, false);
+  assert.deepEqual(diff.modelsUnavailable, ['a::m-one']);
 });
 
 test('merge: string model ids accepted', () => {
@@ -340,4 +340,22 @@ test('R1: recordResult keeps the last 10 gate results per job class, newest last
   assert.equal(reg.models[key].results.implement.length, 10);
   assert.deepEqual(reg.models[key].results.implement.at(-1), { at: 11, pass: false });
   assert.deepEqual(reg.models[key].results.implement[0], { at: 2, pass: true });
+});
+
+test('fresh capabilities retire historical and user models and harvest cannot revive them', () => {
+  let r = merge(emptyRegistry(), { providers: [provider('a', ['old'])] }).registry;
+  r.models['a::old'].source = 'history';
+  r.models['a::old'].cooldownUntil = 9000;
+  r.instances.a.userDisabled = true;
+  r = merge(r, { providers: [provider('a', ['current'])] }).registry;
+  r = harvestThreads(r, [{ status: 'completed', instance: 'a', model: 'old', updatedAt: 2000 },
+    { status: 'completed', instance: 'a', model: 'unknown', updatedAt: 2000 }], { suggestions });
+  assert.equal(r.models['a::old'].available, false);
+  assert.equal(r.models['a::unknown'].available, false);
+  assert.equal(r.models['a::old'].cooldownUntil, 9000);
+  assert.equal(r.instances.a.userDisabled, true);
+  r.models['a::old'].source = 'user';
+  r.models['a::old'].available = true;
+  r = merge(r, { providers: [provider('a', [])] }).registry;
+  assert.equal(r.models['a::old'].available, false);
 });

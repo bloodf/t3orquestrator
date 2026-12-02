@@ -1,0 +1,90 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { makeProject, unitSpec } from './support/project.mjs';
+import { start } from '../lib/commands/start.mjs';
+import { writeLease, listLeases } from '../lib/leases.mjs';
+import { leasesDir } from '../lib/paths.mjs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { commit } from '../lib/ledger.mjs';
+import { readJson, writeJsonAtomic } from '../lib/store.mjs';
+import { NATIVE_REFUSAL_VERSION } from '../lib/native-start-refusal.mjs';
+
+test('public recovery retains unknown intent and adopts only matching successor', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const dir = leasesDir(p.env);
+  const intent = { threadId: 'reserve-test', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: 1, reservation: true, startPending: true };
+  await writeLease(dir, intent);
+  let output;
+  const ctx = { cwd: p.repo, env: p.env, stdout: { write: (s) => { output = JSON.parse(s); } } };
+  assert.equal(await start(['inspect', intent.threadId], ctx), 0);
+  assert.equal(output.outcome, 'UNKNOWN');
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 4);
+  assert.equal((await listLeases(dir)).length, 1);
+  await assert.rejects(start(['inspect', intent.threadId], { ...ctx, cwd: '/other' }), /not owned/);
+  const successor = { ...intent, threadId: 'host', reservation: false, startPending: false, startReservationId: intent.threadId, model: 'wrong' };
+  await writeLease(dir, successor);
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 4);
+  await writeLease(dir, { ...successor, model: 'm' });
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 0);
+  assert.equal(output.outcome, 'successor-adopted');
+  assert.deepEqual((await listLeases(dir)).map((l) => l.threadId), ['host']);
+});
+
+test('locally retired model refuses reservation before dispatch', async (t) => {
+  const { reserve } = await import('../lib/launch.mjs');
+  const { registryPath } = await import('../lib/paths.mjs');
+  const { writeJsonAtomic } = await import('../lib/store.mjs');
+  const p = await makeProject(t, [unitSpec('a')]);
+  await writeJsonAtomic(registryPath(p.env), { instances: {}, models: { 'p::m': { available: false } } });
+  await assert.rejects(reserve({ cwd: p.repo, env: p.env, now: () => 1 }, { unit: 'a', attempt: 1, instance: 'p', model: 'm' }, 8, 100), /START_MODEL_UNAVAILABLE/);
+  assert.deepEqual(await listLeases(leasesDir(p.env)), []);
+});
+
+test('native refusal reconciliation preserves its evidence and refuses an artifact or successor conflict', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const configPath = path.join(p.repo, '.orq', 'config.json');
+  const config = await readJson(configPath);
+  await writeJsonAtomic(configPath, { ...config, t3: { bin: 'native-t3', version: NATIVE_REFUSAL_VERSION } });
+  await writeJsonAtomic(path.join(p.repo, '.orq', 'controller.json'), { desiredState: 'stopped' });
+  const at = Date.now();
+  await commit(p.repo, () => [
+    { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+    { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: null, instance: 'p', model: 'gone', key: 'p::gone', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+    { type: 'thread-ended', unit: 'a', at, status: 'start-failed' },
+  ]);
+  const intent = { threadId: 'reserve-1-project-a-a1', project: p.repo, unit: 'a', instance: 'p', model: 'gone', startedAt: at, reservation: true, startPending: true,
+    blockedReason: 'START_OUTCOME_UNCERTAIN: launch outcome uncertain; thread start failed (exit 1): Model gone is not advertised by provider p. Advertised models: other.\n; verify the host start outcome before retrying' };
+  const dir = leasesDir(p.env);
+  await writeLease(dir, intent);
+  let artifact = null;
+  let output;
+  const ctx = { cwd: p.repo, env: p.env, deps: { inspectNativeStartArtifact: async () => artifact }, stdout: { write(s) { output = JSON.parse(s); } } };
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 4);
+  artifact = { version: NATIVE_REFUSAL_VERSION, archiveHash: 'test-pinned-artifact' };
+  const conflict = { ...intent, threadId: 'host', reservation: false, startReservationId: intent.threadId, model: 'different' };
+  await writeLease(dir, conflict);
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 4);
+  await fs.rm(path.join(dir, 'host.json'));
+  assert.equal(await start(['inspect', intent.threadId], ctx), 0);
+  assert.equal(output.outcome, 'native-refusal-verified');
+  assert.equal((await listLeases(dir)).length, 1);
+  const recoveryFile = path.join(p.repo, '.orq', 'start-recovery', `${intent.threadId}.json`);
+  await writeJsonAtomic(recoveryFile, { sentinel: 'preserve existing data' });
+  await assert.rejects(start(['reconcile', intent.threadId], ctx), /conflicting native-refusal evidence/);
+  assert.equal((await listLeases(dir)).length, 1);
+  assert.deepEqual(await readJson(recoveryFile), { sentinel: 'preserve existing data' });
+  await fs.rename(recoveryFile, `${recoveryFile}.kept`);
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 0);
+  assert.equal(output.outcome, 'native-refusal-reconciled');
+  assert.deepEqual(await listLeases(dir), []);
+  const saved = await readJson(recoveryFile);
+  assert.deepEqual(saved.originalReservation, intent);
+  assert.equal(saved.artifact.archiveHash, 'test-pinned-artifact');
+  const bytes = await fs.readFile(recoveryFile, 'utf8');
+  // Recreate only the lease to model response loss after evidence persistence.
+  await writeLease(dir, intent);
+  artifact = { ...artifact, observedAt: Date.now() };
+  assert.equal(await start(['reconcile', intent.threadId], ctx), 0);
+  assert.equal(await fs.readFile(recoveryFile, 'utf8'), bytes);
+});
