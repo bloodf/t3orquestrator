@@ -84,6 +84,25 @@ test('zero commits ahead fails and stops before anything else', async () => {
   assert.equal(r.headSha, HEAD);
 });
 
+test('explicit verification checks an unchanged head without relaxing ordinary source gates', async () => {
+  const git = fakeGit({
+    commitsAhead: () => { throw new Error('verification must not require a source commit'); },
+    changedFiles: () => [], addedLines: () => [], removedLines: () => [],
+  });
+  const r = await gate({
+    git, baseSha: HEAD, headSha: HEAD, verification: true,
+    unit: unit({ evidence: null }), checks: { setup: null, unit: 'acceptance' },
+  });
+  assert.equal(r.verdict, 'pass');
+  assert.deepEqual(r.failures, []);
+  assert.deepEqual(r.calls.map((c) => c.command), ['acceptance']);
+  assert.equal(r.headSha, HEAD);
+});
+
+test('explicit verification refuses a different base instead of excusing changed source', async () => {
+  await assert.rejects(gate({ verification: true, baseSha: BASE, headSha: HEAD }), /verification base must equal its immutable head/);
+});
+
 test('files outside writable paths pass with one outside-paths flag, listing at most 5', async () => {
   const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((n) => ({ status: 'A', path: `x/${n}` }));
   const r = await gate({ git: fakeGit({ changedFiles: () => [...files, { status: 'M', path: 'lib/ok.mjs' }] }) });
