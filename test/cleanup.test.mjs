@@ -60,6 +60,18 @@ test('cleanup keeps generic output directories that may hold hand-written files'
   assert.equal(await fs.readFile(path.join(dir, 'src', 'build', 'notes.md'), 'utf8'), 'hand written\n');
 });
 
+test('cleanup keeps an ignored regular file that only carries a cache directory name', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), 'node_modules\n.next\n');
+  const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await fs.writeFile(path.join(dir, '.next'), 'hand written\n');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const r = await cleanAll(fxOf(p), { force: true });
+  assert.deepEqual(r.removed, []);
+  assert.match(r.kept[0].why, /ignored content \(\.next\) .*disposability is unproven/);
+  assert.equal(await fs.readFile(path.join(dir, '.next'), 'utf8'), 'hand written\n');
+});
+
 test('cleanup: uncommitted tracked changes and untracked source are saved as a patch that applies, then the worktree goes', async (t) => {
   const p = await makeProject(t, [unitSpec('c')]);
   const dir = worktreeOn(p, 'c1', 'orq/p/c-a1');
