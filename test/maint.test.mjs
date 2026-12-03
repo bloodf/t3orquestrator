@@ -206,6 +206,8 @@ test('keepPaths: fails closed when thread show omits the worktree; keeps the roo
   });
   assert.deepEqual(await keepPaths(k.ctx, ['/p/plain']), ['/p/plain']);
   await assert.rejects(keepPaths(k.ctx, ['/p/odd']), /thread show did not report its worktree/);
+  const bad = await keepCtx(t, { '/p/rel': [{ ...thread('th7', undefined, 'running'), hiddenWorktree: 'relative/wt' }], '/p/empty': [thread('th8', '', 'running')] });
+  await assert.rejects(keepPaths(bad.ctx, ['/p/rel']), /invalid worktree path "relative\/wt"/);
 });
 
 test('persistent maintenance hold blocks low-disk launch, installation and cleanup protection initialization', async (t) => {
