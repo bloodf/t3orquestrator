@@ -13,27 +13,63 @@ import {
   NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn, hasBranch, listed,
 } from './support/cleanup.mjs';
 
-test('cleanup keeps ignored content whose disposability is unproven, including links and their targets', async (t) => {
+test('cleanup removes worktrees whose only ignored content is dependencies or framework caches, never a link target', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
-  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '/node_modules\ndist/\n');
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '/node_modules\n.next/\n');
   const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
-  await fs.mkdir(path.join(dir, 'dist'));
-  await fs.writeFile(path.join(dir, 'dist', 'out.js'), 'x'.repeat(50_000));
+  await fs.mkdir(path.join(dir, '.next'));
+  await fs.writeFile(path.join(dir, '.next', 'out.js'), 'x'.repeat(50_000));
   const shared = path.join(p.root, 'shared-node_modules');
   await fs.mkdir(shared);
   await fs.writeFile(path.join(shared, 'dep.js'), 'dep');
   await fs.symlink(shared, path.join(dir, 'node_modules'));
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const r = await cleanAll(fxOf(p), { force: true });
+  assert.deepEqual(r.kept, []);
+  assert.equal(await exists(dir), false);
+  assert.equal(await fs.readFile(path.join(shared, 'dep.js'), 'utf8'), 'dep'); // the link went, its target stays
+  assert.ok(hasBranch(p, 'orq/p/a-a1'));
+});
+
+test('cleanup keeps ignored content whose disposability is unproven', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '.env\n/node_modules\n');
+  const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await fs.mkdir(path.join(dir, 'node_modules'));
+  await fs.writeFile(path.join(dir, '.env'), 'SECRET=1\n');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
   for (const force of [false, true]) {
     const r = await cleanAll(fxOf(p), { force });
     assert.deepEqual(r.removed, []);
-    assert.match(r.kept[0].why, /ignored content .*disposability is unproven/);
-    assert.equal(await fs.readFile(path.join(dir, 'dist', 'out.js'), 'utf8'), 'x'.repeat(50_000));
-    assert.equal(await fs.readlink(path.join(dir, 'node_modules')), shared);
+    assert.match(r.kept[0].why, /ignored content \(\.env\) .*disposability is unproven/);
+    assert.equal(await fs.readFile(path.join(dir, '.env'), 'utf8'), 'SECRET=1\n');
   }
   assert.equal(await exists(orqDir(p, 'salvage')), false);
-  assert.equal(await fs.readFile(path.join(shared, 'dep.js'), 'utf8'), 'dep');
-  assert.ok(hasBranch(p, 'orq/p/a-a1'));
+});
+
+test('cleanup keeps generic output directories that may hold hand-written files', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), 'build/\ndist/\n');
+  const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await fs.mkdir(path.join(dir, 'src', 'build'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'src', 'build', 'notes.md'), 'hand written\n');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const r = await cleanAll(fxOf(p), { force: true });
+  assert.deepEqual(r.removed, []);
+  assert.match(r.kept[0].why, /ignored content \(src\/(build\/)?\) .*disposability is unproven/);
+  assert.equal(await fs.readFile(path.join(dir, 'src', 'build', 'notes.md'), 'utf8'), 'hand written\n');
+});
+
+test('cleanup keeps an ignored regular file that only carries a cache directory name', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), 'node_modules\n.next\n');
+  const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await fs.writeFile(path.join(dir, '.next'), 'hand written\n');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const r = await cleanAll(fxOf(p), { force: true });
+  assert.deepEqual(r.removed, []);
+  assert.match(r.kept[0].why, /ignored content \(\.next\) .*disposability is unproven/);
+  assert.equal(await fs.readFile(path.join(dir, '.next'), 'utf8'), 'hand written\n');
 });
 
 test('cleanup: uncommitted tracked changes and untracked source are saved as a patch that applies, then the worktree goes', async (t) => {
