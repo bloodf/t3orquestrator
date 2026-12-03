@@ -39,10 +39,11 @@ const [, , sub, id, , project] = process.argv;
 if (sub === "show") {
   const row = Object.values(t).flat().find((r) => r.threadId === id);
   if (!row) { process.stderr.write("no such thread\\n"); process.exit(1); }
-  const { hiddenWorktree, ...rest } = row;
-  process.stdout.write(JSON.stringify({ thread: { ...rest, worktreePath: hiddenWorktree ?? rest.worktreePath ?? null }, messages: [] }));
+  const { hiddenWorktree, showOmits, ...rest } = row;
+  const shown = showOmits ? rest : { ...rest, worktreePath: hiddenWorktree ?? rest.worktreePath ?? null };
+  process.stdout.write(JSON.stringify({ thread: shown, messages: [] }));
 } else {
-  process.stdout.write(JSON.stringify((t[project] ?? []).map(({ hiddenWorktree, ...r }) => r)));
+  process.stdout.write(JSON.stringify((t[project] ?? []).map(({ hiddenWorktree, showOmits, ...r }) => r)));
 }' "${data}" "$2" "$3" "$4" "$4"
 `);
   fs.chmodSync(bin, 0o755);
@@ -196,6 +197,15 @@ test('keepPaths: reads the worktree from thread show when thread list leaves it 
   });
   // th3 is neither leased nor at work: not kept; th4 has no worktree: it works in the leased project root
   assert.deepEqual(await keepPaths(k.ctx), ['/p/one', '/wt/one-1', '/wt/one-2']);
+});
+
+test('keepPaths: fails closed when thread show omits the worktree; keeps the root of an unleased project whose active thread has none', async (t) => {
+  const k = await keepCtx(t, {
+    '/p/plain': [thread('th5', undefined, 'running')],
+    '/p/odd': [{ ...thread('th6', undefined, 'running'), showOmits: true }],
+  });
+  assert.deepEqual(await keepPaths(k.ctx, ['/p/plain']), ['/p/plain']);
+  await assert.rejects(keepPaths(k.ctx, ['/p/odd']), /thread show did not report its worktree/);
 });
 
 test('persistent maintenance hold blocks low-disk launch, installation and cleanup protection initialization', async (t) => {

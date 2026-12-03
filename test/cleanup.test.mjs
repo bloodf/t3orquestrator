@@ -13,7 +13,7 @@ import {
   NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn, hasBranch, listed,
 } from './support/cleanup.mjs';
 
-test('cleanup keeps ignored content whose disposability is unproven, including links and their targets', async (t) => {
+test('cleanup removes worktrees whose only ignored content is dependencies or build output, never a link target', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '/node_modules\ndist/\n');
   const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
@@ -24,16 +24,27 @@ test('cleanup keeps ignored content whose disposability is unproven, including l
   await fs.writeFile(path.join(shared, 'dep.js'), 'dep');
   await fs.symlink(shared, path.join(dir, 'node_modules'));
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const r = await cleanAll(fxOf(p), { force: true });
+  assert.deepEqual(r.kept, []);
+  assert.equal(await exists(dir), false);
+  assert.equal(await fs.readFile(path.join(shared, 'dep.js'), 'utf8'), 'dep'); // the link went, its target stays
+  assert.ok(hasBranch(p, 'orq/p/a-a1'));
+});
+
+test('cleanup keeps ignored content whose disposability is unproven', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '.env\n/node_modules\n');
+  const dir = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await fs.mkdir(path.join(dir, 'node_modules'));
+  await fs.writeFile(path.join(dir, '.env'), 'SECRET=1\n');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
   for (const force of [false, true]) {
     const r = await cleanAll(fxOf(p), { force });
     assert.deepEqual(r.removed, []);
-    assert.match(r.kept[0].why, /ignored content .*disposability is unproven/);
-    assert.equal(await fs.readFile(path.join(dir, 'dist', 'out.js'), 'utf8'), 'x'.repeat(50_000));
-    assert.equal(await fs.readlink(path.join(dir, 'node_modules')), shared);
+    assert.match(r.kept[0].why, /ignored content \(\.env\) .*disposability is unproven/);
+    assert.equal(await fs.readFile(path.join(dir, '.env'), 'utf8'), 'SECRET=1\n');
   }
   assert.equal(await exists(orqDir(p, 'salvage')), false);
-  assert.equal(await fs.readFile(path.join(shared, 'dep.js'), 'utf8'), 'dep');
-  assert.ok(hasBranch(p, 'orq/p/a-a1'));
 });
 
 test('cleanup: uncommitted tracked changes and untracked source are saved as a patch that applies, then the worktree goes', async (t) => {
