@@ -171,6 +171,26 @@ When a standing goal is set (see [config](#config)), two lines follow the others
 
 While an archive is in progress the project is frozen: it writes `.orq/archiving.json` first, and every other command that touches plan state refuses until the archive finishes. If it was interrupted, run it again; nothing is deleted until the archived ledger matches the live one. If it can never finish, its error says how to unfreeze: deleting `.orq/archiving.json` keeps whatever plan state is still under `.orq/` in use.
 
+## verify start|status|wait
+
+Run explicit additional verification on an immutable commit, including a commit whose source or final gate already passed. No source unit, new commit, or valid nonempty plan is required. Initialize and sync this workspace's actual controller first. This does not change the plan's final verdict, proven status, integration head, or shipping eligibility.
+
+Set `checks.setup` and `checks.full` to the intended setup and acceptance commands, then:
+
+```sh
+orq verify start --head <full-commit-sha> --json
+orq verify wait <verification-id> --max-seconds 480 --json
+orq verify status <verification-id> --json
+```
+
+`start` defaults to the checkout's current HEAD and creates a distinct `verification-<uuid>` request. It captures the candidate SHA, checkout HEAD, setup/checks descriptor, timeout, sharing configuration and controller generation. A queued request refuses changed checkout HEAD or descriptor; finalize the inputs and create a new explicit request instead. A configuration change cannot replace a running request's captured checks.
+
+Dispatch uses the same machine pressure checks, shared gate cap, resource claims, controller fence and admitted `gate-run` lease as ordinary gates. A held request stays queued. `wait` drives admission and collection, yielding after the requested time (default 480 seconds); call it again for the same request to continue waiting. A process that exits without a receipt is reported `unknown`, retained, and never silently retried. `status` is read-only. Workers cannot start verification.
+
+Each request keeps its record in `.orq/verifications/` and its own receipt, raw output and checkout allocation under its unique gate namespace. These never overwrite the original unit, final-head or previous verification evidence. `verify wait` returns 0 for a pass, 1 for failed/no-evidence checks, and 4 when still queued/running or unknown. A verification pass is evidence for that exact head and descriptor, not a source review or a release authorization.
+
+Verification supplies `ORQ_GATE=verification`, `ORQ_BASE_SHA=<candidate>` and explicit empty changed/deleted file lists. It does not treat an unchanged head as permission to run all ordinary unit tests. The configured command must explicitly select the intended acceptance checks and respect the project's scope and stage policy. Additional setup runs only when its captured setup command calls for it.
+
 ## wait
 
 `orq wait [--max-seconds N]`
