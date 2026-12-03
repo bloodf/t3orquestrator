@@ -13,6 +13,8 @@ import {
 } from '../lib/verification.mjs';
 import { gateFile, gateLeasesDir } from '../lib/paths.mjs';
 import { processStart } from '../lib/leases.mjs';
+import { archivePlan } from '../lib/archive.mjs';
+import { validatePlan } from '../lib/plan.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -208,6 +210,74 @@ test('concurrent callers dispatch a request only once', async (t) => {
   await Promise.all([startVerification(f.ctx, request.id), startVerification(f.ctx, request.id)]);
   assert.equal(f.spawned.length, 1);
   assert.equal((await verificationStatus(f.ctx, request.id)).state, 'running');
+});
+
+test('a dispatch claim survives a lost caller and cannot spawn the same request again', async (t) => {
+  const f = await fixture(t);
+  const request = await createVerification(f.ctx);
+  let spawns = 0;
+  f.ctx.deps.spawnGate = () => {
+    spawns++;
+    const claimed = JSON.parse(fsSync.readFileSync(path.join(f.cwd, '.orq/verifications', `${request.id}.json`), 'utf8'));
+    assert.equal(claimed.state, 'dispatching');
+    throw new Error('caller lost after dispatch began');
+  };
+  await assert.rejects(startVerification(f.ctx, request.id), /caller lost/);
+  assert.equal((await readVerification(f.cwd, request.id)).state, 'dispatching');
+  assert.equal((await verificationStatus(f.ctx, request.id)).state, 'unknown');
+  await startVerification(f.ctx, request.id);
+  assert.equal(spawns, 1);
+});
+
+test('a receipt arriving during process-exit observation wins over unknown', async (t) => {
+  const f = await fixture(t);
+  const request = await createVerification(f.ctx);
+  await startVerification(f.ctx, request.id);
+  f.ctx.deps.isAlive = () => {
+    fsSync.writeFileSync(gateFile(f.cwd, request.id, 1, 'json'), JSON.stringify({
+      headSha: request.headSha, verificationId: request.id, descriptorHash: request.descriptorHash, verdict: 'pass',
+    }));
+    return false;
+  };
+  assert.equal((await verificationStatus(f.ctx, request.id)).state, 'pass');
+  assert.equal((await f.cli('verify', 'wait', request.id, '--json')).code, 0);
+});
+
+test('plan archive refuses pending verification and preserves completed verification evidence', async (t) => {
+  const f = await fixture(t);
+  await fs.writeFile(path.join(f.cwd, '.orq/plan.json'), JSON.stringify({ goal: 'finished fixture', units: [] }));
+  f.ctx.deps.exec = () => ({ code: 0, stdout: '{}', stderr: '' });
+  const request = await createVerification(f.ctx);
+  await assert.rejects(archivePlan(f.ctx), /verification .* is queued/);
+  await startVerification(f.ctx, request.id);
+  await assert.rejects(archivePlan(f.ctx), /verification .* is (running|unknown)/);
+  await result(f, request);
+  const raw = gateFile(f.cwd, request.id, 1, 'output.log');
+  await fs.writeFile(raw, 'retained acceptance output\n');
+  assert.equal(raw.startsWith(path.join(f.cwd, '.orq/verifications', request.id)), true);
+  assert.equal(gateFile(f.cwd, 'ordinary-unit', 1, 'json'), path.join(f.cwd, '.orq/units/ordinary-unit/gate-1.json'));
+  const before = await fs.readFile(path.join(f.cwd, '.orq/verifications', `${request.id}.json`), 'utf8');
+  await archivePlan(f.ctx);
+  assert.equal((await verificationStatus(f.ctx, request.id)).state, 'pass');
+  assert.equal(await fs.readFile(raw, 'utf8'), 'retained acceptance output\n');
+  assert.equal(await fs.readFile(path.join(f.cwd, '.orq/verifications', `${request.id}.json`), 'utf8'), before);
+});
+
+test('source units cannot use the verification namespace or collide with an explicit request', async (t) => {
+  const f = await fixture(t);
+  const request = await createVerification(f.ctx);
+  const plan = { goal: 'source fixture', units: [{
+    id: request.id, title: 'source', job: 'implement', paths: ['src/**'], evidence: 'real tests', order: '.orq/order.md',
+  }] };
+  const checked = validatePlan(plan, {
+    cwd: f.cwd, jobs: { implement: {} }, exists: () => true, readFile: () => 'source order\n',
+  });
+  assert.equal(checked.ok, false);
+  assert.ok(checked.errors.some((error) => /verification- is reserved/.test(error)));
+  await fs.writeFile(path.join(f.cwd, '.orq/plan.json'), JSON.stringify(plan));
+  await assert.rejects(verificationSpec(f.cwd, request.id, HEAD, createGit({ exec: f.ctx.deps.gitExec })), /collides with a source unit/);
+  await assert.rejects(startVerification(f.ctx, request.id), /collides with a source unit/);
+  assert.equal(f.spawned.length, 0);
 });
 
 test('a dead gate with no receipt remains unknown instead of being silently retried', async (t) => {
