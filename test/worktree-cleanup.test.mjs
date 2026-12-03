@@ -132,6 +132,58 @@ test('worktree prune: nothing to do, bad usage, and a frozen project', async (t)
   assert.equal((await orq(p, 'worktree', 'prune')).code, 4);
 });
 
+test('worktree prune: an ignored dependency install is disposable; any other ignored file keeps the worktree', async (t) => {
+  const p = await makeProject(t, [unitSpec('a'), unitSpec('b')]);
+  await fs.writeFile(path.join(p.repo, '.gitignore'), 'node_modules/\n.env\n');
+  sh(p.repo, 'add', '.gitignore');
+  sh(p.repo, 'commit', '-q', '-m', 'ignore');
+  const base = sh(p.repo, 'rev-parse', 'HEAD').trim();
+  const on = (name, branch) => {
+    const dir = path.join(p.root, 'wt', name);
+    sh(p.repo, 'worktree', 'add', '-q', '-b', branch, dir, base);
+    return dir;
+  };
+  const deps = on('a1', 'orq/p/a-a1');
+  await fs.mkdir(path.join(deps, 'cli', 'node_modules', 'x'), { recursive: true });
+  await fs.writeFile(path.join(deps, 'cli', 'node_modules', 'x', 'index.js'), '1\n');
+  const env = on('b1', 'orq/p/b-a1');
+  await fs.mkdir(path.join(env, 'cli', 'node_modules'), { recursive: true });
+  await fs.writeFile(path.join(env, 'cli', 'node_modules', 'i.js'), '1\n');
+  await fs.writeFile(path.join(env, 'cli', '.env'), 'SECRET=1\n'); // beside an install, in a directory git lists as ignored
+  await writeLedger(p, [launch('a', 'orq/p/a-a1', 2), ended('a', 3), ...merged('a', 4), launch('b', 'orq/p/b-a1', 6), ended('b', 7), ...merged('b', 8)]);
+  const r = await orq(p, 'worktree', 'prune');
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^removed 1 worktrees? of integrated units/);
+  await assert.rejects(fs.stat(deps), { code: 'ENOENT' });
+  await fs.stat(path.join(env, 'cli', '.env'));
+});
+
+test('worktree prune: a folded ignored directory beside an install, or a hidden index flag, keeps the worktree', async (t) => {
+  const p = await makeProject(t, [unitSpec('a'), unitSpec('b')]);
+  await fs.writeFile(path.join(p.repo, '.gitignore'), 'node_modules/\nbuild/**\n');
+  await fs.writeFile(path.join(p.repo, 'tracked.txt'), 'v1\n');
+  sh(p.repo, 'add', '.gitignore', 'tracked.txt');
+  sh(p.repo, 'commit', '-q', '-m', 'ignore');
+  const base = sh(p.repo, 'rev-parse', 'HEAD').trim();
+  const on = (name, branch) => {
+    const dir = path.join(p.root, 'wt', name);
+    sh(p.repo, 'worktree', 'add', '-q', '-b', branch, dir, base);
+    return dir;
+  };
+  const folded = on('a1', 'orq/p/a-a1');
+  await fs.mkdir(path.join(folded, 'build', 'sub', 'node_modules'), { recursive: true });
+  await fs.writeFile(path.join(folded, 'build', 'sub', 'out.js'), 'hand written\n');
+  await fs.writeFile(path.join(folded, 'build', 'sub', 'node_modules', 'x.js'), '1\n');
+  const flagged = on('b1', 'orq/p/b-a1');
+  await fs.writeFile(path.join(flagged, 'tracked.txt'), 'edited\n');
+  sh(flagged, 'update-index', '--assume-unchanged', 'tracked.txt');
+  await writeLedger(p, [launch('a', 'orq/p/a-a1', 2), ended('a', 3), ...merged('a', 4), launch('b', 'orq/p/b-a1', 6), ended('b', 7), ...merged('b', 8)]);
+  const r = await orq(p, 'worktree', 'prune');
+  assert.equal(r.code, 0, r.err);
+  await fs.stat(path.join(folded, 'build', 'sub', 'out.js'));
+  assert.equal(await fs.readFile(path.join(flagged, 'tracked.txt'), 'utf8'), 'edited\n');
+});
+
 test('a worktree with an untracked file is kept even when the repository hides untracked files from git status', async (t) => {
   const p = await makeProject(t, [unitSpec('a'), unitSpec('b')]);
   sh(p.repo, 'config', 'status.showUntrackedFiles', 'no'); // the user's setting, or one a worker wrote into the shared config
