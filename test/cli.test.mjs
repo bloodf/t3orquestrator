@@ -105,3 +105,18 @@ test('smoke: bin/orq.mjs --version', () => {
   const out = execFileSync(process.execPath, [fileURLToPath(new URL('../bin/orq.mjs', import.meta.url)), '--version'], { encoding: 'utf8' });
   assert.match(out.trim(), /^\d+\.\d+\.\d+/);
 });
+
+test('probe counts the threads already running: their memory is gone from the available figure', async () => {
+  const { writeLease } = await import('../lib/leases.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-cli-'));
+  try {
+    for (const id of ['t1', 't2']) {
+      await writeLease(path.join(dir, 'leases'), { threadId: id, project: dir, unit: id, instance: 'i', model: 'm', startedAt: Date.now(), heartbeatAt: Date.now() });
+    }
+    const out = [];
+    await run(['probe'], { stdout: { write: (x) => out.push(x) }, stderr: { write: () => {} }, env: { T3ORQ_HOME: dir }, cwd: dir, readMachine: machine });
+    assert.match(out.join(''), /^cap=8 .*reasons="mem: 2 running \+ available memory allows 6 more"/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

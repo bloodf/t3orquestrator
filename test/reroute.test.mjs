@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { recordLimit } from '../lib/health.mjs';
+import { adaptiveLimitOf, recordLimit, recordSuccess } from '../lib/health.mjs';
 import { exhausted } from '../lib/usage.mjs';
 import { route } from '../lib/route.mjs';
 import { reduce, apply, unitOf } from '../lib/ledger.mjs';
@@ -71,13 +71,44 @@ test('recordLimit: the time of the refusal is kept with the hold, so a later usa
   assert.equal(recordLimit(REG, 'ag::gemini-4-argon', { kind: 'auth', until: NOW + H }, NOW).instances.ag.limitAt, NOW);
 });
 
-test('recordLimit: a refusal with n threads running limits the instance to n - 1 (at least 1) until the refusal ends', () => {
-  const r = recordLimit(REG, 'codex::gpt-6.1-terra', { kind: 'limit', until: NOW + H }, NOW, { running: 4 });
-  assert.deepEqual([r.instances.codex.adaptiveLimit, r.instances.codex.adaptiveLimitUntil], [3, NOW + H]);
+const M = 60_000;
+const rate = { kind: 'limit', reason: '429 Too Many Requests', until: NOW + 2 * M };
+test('recordLimit: a concurrency refusal with n threads running learns a limit of n - 1 (at least 1) on the whole instance', () => {
+  const r = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 4 });
+  assert.deepEqual([r.instances.codex.adaptiveLimit, r.instances.codex.adaptiveCeiling, r.instances.codex.adaptiveAt], [3, 4, NOW]);
   assert.equal(r.instances.codex.limit, 2); // the user's limit is kept, and wins in routing (route.mjs limitOf)
-  const one = recordLimit(REG, 'ag::gemini-3.8-flash', { kind: 'capacity', until: NOW + H }, NOW, { running: 1 });
+  const one = recordLimit(REG, 'ag::gemini-3.8-flash', { kind: 'capacity', reason: '503 Service Unavailable', until: NOW + 10 * M }, NOW, { running: 1 });
   assert.equal(one.instances.ag.adaptiveLimit, 1);
-  assert.equal(recordLimit(REG, 'ag::gemini-4-argon', { kind: 'limit', until: NOW + H }, NOW).instances.ag.adaptiveLimit, undefined); // not measured
+  assert.equal(recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW).instances.codex.adaptiveLimit, undefined); // not measured
+});
+
+test('recordLimit: a used-up quota or a family-scoped hold learns no concurrency limit', () => {
+  const quota = (reason, until) => recordLimit(REG, 'codex::gpt-6.1-terra', { kind: 'limit', reason, until }, NOW, { running: 4 }).instances.codex.adaptiveLimit;
+  assert.equal(quota('You have hit your usage limit', NOW + 2 * M), undefined);
+  assert.equal(quota('RESOURCE_EXHAUSTED', NOW + 2 * M), undefined);
+  assert.equal(quota('Weekly limit reached', NOW + 2 * M), undefined);
+  assert.equal(quota('429 Too Many Requests', NOW + 3 * H), undefined); // a long wait is a quota, not concurrency
+  // antigravity: a gemini refusal holds the gemini family only, not the instance's claude model
+  assert.equal(recordLimit(REG, 'ag::gemini-4-argon', rate, NOW, { running: 3 }).instances.ag.adaptiveLimit, undefined);
+});
+
+test('recordLimit: a refusal while a learned limit holds lowers it, never raises it', () => {
+  const first = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 3 });
+  const lower = recordLimit(first, 'codex::gpt-6.1-terra', rate, NOW + M, { running: 5 });
+  assert.deepEqual([lower.instances.codex.adaptiveLimit, lower.instances.codex.adaptiveCeiling], [2, 5]);
+  const less = recordLimit(first, 'codex::gpt-6.1-terra', rate, NOW + M, { running: 2 });
+  assert.equal(less.instances.codex.adaptiveLimit, 1);
+});
+
+test('adaptiveLimitOf: held 6 h after the refusal, then one more every 30 min, gone at its ceiling', () => {
+  const inst = { adaptiveLimit: 2, adaptiveCeiling: 5, adaptiveAt: NOW };
+  const at = (ms) => adaptiveLimitOf(inst, NOW + ms);
+  assert.deepEqual([at(0), at(6 * H - 1), at(6 * H), at(6 * H + 30 * M), at(6 * H + 60 * M)], [2, 2, 3, 4, Infinity]);
+  assert.equal(adaptiveLimitOf({}, NOW), Infinity);
+  // a success after the limit came back drops the fields; before that it keeps them
+  const reg = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 2 });
+  assert.equal(recordSuccess(reg, 'codex::gpt-6.1-terra', { now: NOW + H }).instances.codex.adaptiveLimit, 1);
+  assert.equal(recordSuccess(reg, 'codex::gpt-6.1-terra', { now: NOW + 7 * H }).instances.codex.adaptiveLimit, undefined);
 });
 
 const withUsageOn = (id, usage) => ({ ...REG, instances: { ...REG.instances, [id]: { ...REG.instances[id], usage } } });

@@ -183,19 +183,24 @@ test('worker launch confirms its claim; uncertain launch failure retains it; unq
 });
 
 
-test('enforcement requirements are refused as config: no platform can ever meet them', async (t) => {
+test('enforcement requirements are refused when set; a stored one still loads and stays pending', async (t) => {
   const c = { ...config(), requireEnforcement: true };
-  assert.match(resourceBudgetError(c), /requireEnforcement: true can never be met/);
   assert.throws(() => setConfigValue({}, 'resourceBudget', JSON.stringify(c), 'machine'), /requireEnforcement: true can never be met/);
-  assert.equal(resourceBudgetError({ ...config(), requireEnforcement: false }), null);
+  assert.equal(setConfigValue({}, 'resourceBudget', JSON.stringify({ ...config(), requireEnforcement: false }), 'machine').resourceBudget.requireEnforcement, false);
+  assert.equal(resourceBudgetError(c), null); // reading a stored config stays tolerant
+  const stored = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-budget-load-'));
+  t.after(() => fs.rm(stored, { recursive: true, force: true }));
+  await fs.writeFile(path.join(stored, 'config.json'), JSON.stringify({ resourceBudget: c }));
+  assert.equal((await loadMachineConfig(path.join(stored, 'config.json'))).resourceBudget.requireEnforcement, true);
   for (const platform of ['linux', 'darwin', 'win32']) {
     const s = await setup(t, c);
     let probes = 0;
     const deps = { platform, enforced: true, execution: { enforced: true }, capacity: (p) => { probes++; return capacity(p); } };
     const status = resourceBudgetStatus(c, 'worker', platform);
     assert.equal(status.state, 'pending');
-    assert.match(status.reason, /can never be met/);
-    await assert.rejects(s.claim('enforced', deps), /RESOURCE_BUDGET_PENDING.*can never be met/);
+    assert.equal(status.enforced, false);
+    assert.match(status.reason, new RegExp(`enforcement-unsupported:${platform}`));
+    await assert.rejects(s.claim('enforced', deps), /RESOURCE_BUDGET_PENDING.*enforcement-unsupported/);
     assert.equal(probes, 0);
     assert.deepEqual(await listResourceClaims(s.env), []);
   }

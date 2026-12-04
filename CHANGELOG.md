@@ -8,13 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Author concurrency follows the machine and the providers instead of constants. The machine cap is the active leases plus available memory / 2 GiB, recomputed on every `orq wait` poll, with no upper clamp of 8 and no load penalty; an explicit `cap` still overrides. The override note is gone.
-- `perInstanceLimit` has no default. A limit or capacity refusal while `n` threads run on an instance limits it to `n - 1` (at least 1) until the refusal's hold ends (Codex refusals read from T3's provider log included). A user-set limit always wins. A wanted tier merely at such a limit no longer blocks a lower-tier fallback on another instance.
+- `perInstanceLimit` has no default. A concurrency refusal (no capacity, or a rate limit with a short wait and no quota named; Codex turn errors from T3's provider log included) that covers the whole instance while `n` threads run on it limits it to `n - 1` (at least 1). The learned limit holds 6 hours after the last refusal, then rises by one every 30 minutes without one until it is back where it was refused, and is gone; a usage reading that ends the hold early clears it. A used-up quota (usage, weekly or `RESOURCE_EXHAUSTED` limits) learns no limit. A user-set limit always wins. A wanted tier merely at its limit no longer blocks a lower-tier fallback on another instance, except for `always` jobs, which run over the limit instead.
+- **Migration:** a machine whose `~/.t3orq/config.json` stores `perInstanceLimit: 2` from the old default keeps that fixed limit. Clear it with `orq config set --machine perInstanceLimit null`.
 - `usageThreshold` defaults to 100: a model waits only for a used-up window. Configured `usageThreshold`/`usageThresholds` still apply.
 - An unrecognised failure cools only the model, never its instance, and backoff stops at 30 minutes (was 5 hours). Limit and sign-out refusals still cool the instance.
 
 ### Fixed
 
-- `resourceBudget.requireEnforcement: true` is refused as config: no platform can enforce it, so it held every launch forever.
+- `orq config set --machine resourceBudget` refuses `requireEnforcement: true`: no platform can enforce it, so it held every launch forever. A config that already stores it still loads; `status` reports the budget pending.
 
 ### Added
 

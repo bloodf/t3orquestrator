@@ -450,6 +450,18 @@ test('same-poll strike: two units failing on one instance move to another instan
   assert.deepEqual(launches(r).map((x) => [x.unit, x.instance]), [['c', 'b'], ['d', 'a'], ['e', 'b']]);
 });
 
+test('an unknown failure cools only its model, but the unit\'s next attempt goes to another instance that can serve it', () => {
+  const pair = { ...solo, instances: { a: inst, b: inst }, models: { ...solo.models, ...Object.fromEntries([model('b', 'm2', 2)]) } };
+  const plan1 = { goal: 'g', units: [unit('a')] };
+  const first = go([onA('a', 'm2')], { registry: pair, plan: plan1, ...failedThread('t-a') });
+  assert.deepEqual(launches(first).map((l) => l.key), ['b::m2']); // not a::m2x, on the instance that just failed
+  // with the failure persisted (model-only cooldown), the next poll still prefers the other instance
+  const persisted = recordFailure(pair, 'a::m2', { now: NOW, jobClass: 'implement', kind: 'unknown' });
+  assert.equal(persisted.instances.a.cooldownUntil, null);
+  const second = go([onA('a', 'm2'), ended('a', 'failed')], { registry: persisted, plan: plan1 });
+  assert.deepEqual(launches(second).map((l) => l.key), ['b::m2']);
+});
+
 test('a completed thread marks its instance alive', () => {
   const r = go([launched('a')], { threads: { 't-a': thread('t-a', { status: 'completed' }) } });
   assert.deepEqual(r.actions.filter((a) => a.type === 'mark-alive'), [{ type: 'mark-alive', unit: 'a', key: 'a::m2' }]);
