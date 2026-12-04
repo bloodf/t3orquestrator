@@ -195,6 +195,7 @@ test('reduce on a realistic sequence of two units', () => {
     ...unitOf(emptyState(), 'b'),
     state: 'blocked', attempt: 1, launches: 2, providerFailures: 1, failedKeys: ['i::m'], triedInstances: ['i'], used: ['i::m', 'j::m'], usedAdded: true, runStartedAt: 88, threadId: 't3', key: 'j::m', instance: 'j',
     model: 'm', branch: 'orq/p/b-a1', baseSha: C, tier: 2, blockedReported: true, since: null,
+    launchLog: [{ launch: 1, key: 'i::m', continuesKey: null, threadId: 't2' }, { launch: 2, key: 'j::m', continuesKey: null, threadId: 't3' }],
   });
   assert.equal(s.plan.integrationHead, C);
 });
@@ -257,6 +258,28 @@ test('authorsOf: a start proven never to have made a thread is no author, so a r
     launched('b', { key: 'o::m', instance: 'o', family: 'openai' }), ev('thread-ended', 'b', { status: 'completed' }), gated('b', 'pass'), ev('integrated', 'b', { sha: B, head: C }),
   );
   assert.deepEqual(authorsOf(['b'], again).families, ['google', 'openai']);
+});
+
+test('authorsOf: a launch proven never to have run is no author, unless another launch with its key ran', () => {
+  const idle = (unit, launch, threadId) => [
+    launched(unit, { key: 'g::m', instance: 'g', family: 'google', threadId }), ev('thread-ended', unit, { status: 'failed' }),
+    ev('launch-never-ran', unit, { launch, key: 'g::m', threadId, evidence: { status: 'failed' } }),
+  ];
+  const openai = (unit) => [launched(unit, { key: 'o::m', instance: 'o', family: 'openai', threadId: `${unit}-o` }), ev('thread-ended', unit, { status: 'completed' }), gated(unit, 'pass'), ev('integrated', unit, { sha: B, head: C })];
+  const s = run(...idle('a', 1, 'ga'), ...openai('a'));
+  assert.deepEqual(authorsOf(['a'], s).families, ['openai']);
+  assert.deepEqual(unitOf(s, 'a').used, ['o::m']);
+  // recorded after integration (orq unit reconcile-authors), the same
+  const late = run(launched('c', { key: 'g::m', instance: 'g', family: 'google', threadId: 'gc' }), ev('thread-ended', 'c', { status: 'failed' }), ...openai('c'),
+    ev('launch-never-ran', 'c', { launch: 1, key: 'g::m', threadId: 'gc' }));
+  assert.deepEqual(authorsOf(['c'], late).families, ['openai']);
+  // a key that a launch which did run used stays an author
+  const ran = run(launched('b', { key: 'g::m', instance: 'g', family: 'google', threadId: 'g1' }), ev('thread-ended', 'b', { status: 'failed' }), ...idle('b', 2, 'g2'), ...openai('b'));
+  assert.deepEqual(authorsOf(['b'], ran).families, ['google', 'openai']);
+  // an event that names no launch of the unit changes nothing
+  const wrong = run(launched('d', { key: 'g::m', instance: 'g', family: 'google', threadId: 'gd' }), ev('thread-ended', 'd', { status: 'failed' }),
+    ev('launch-never-ran', 'd', { launch: 1, key: 'g::m', threadId: 'other' }), ...openai('d'));
+  assert.deepEqual(authorsOf(['d'], wrong).families, ['google', 'openai']);
 });
 
 test('launched: the key a continued launch inherits work from is an author too', () => {

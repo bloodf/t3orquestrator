@@ -9,6 +9,7 @@ import path from 'node:path';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import { readJson, writeJsonAtomic } from '../lib/store.mjs';
 import { NATIVE_REFUSAL_VERSION } from '../lib/native-start-refusal.mjs';
+import { unitTitle } from '../lib/thread-title.mjs';
 
 test('public recovery retains unknown intent and adopts only matching successor', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
@@ -65,6 +66,52 @@ test('start release: frees a pending start T3 never made once it is 10 minutes o
   const events = (await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual([events.at(-1).type, events.at(-1).reservation], ['start-released', intent.threadId]);
   await assert.rejects(start(['release', intent.threadId], ctx(Date.now())), /not owned/);
+});
+
+test('start release: a later thread of another unit (branch from thread show, or its title) does not block; one on this unit\'s branch does', async (t) => {
+  const b = unitSpec('library-compatibility-boundaries');
+  const p = await makeProject(t, [unitSpec('a'), b]);
+  const at = Date.now() - 60 * 60_000;
+  await commit(p.repo, () => [
+    { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+    { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: null, instance: 'p', model: 'm', key: 'p::m', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+    { type: 'thread-ended', unit: 'a', at, status: 'start-failed' },
+  ]);
+  const intent = { threadId: 'reserve-4-project-a-a1', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true };
+  const later = { id: 'th7', status: 'completed', updatedAt: at + 70 * 60_000, instance: 'p', model: 'm', branch: null, title: null };
+  const run = async (rows, branches) => {
+    await writeLease(leasesDir(p.env), intent);
+    const t3 = { listThreads: () => rows, showThread: (id) => ({ thread: { id, branch: branches[id] ?? null } }) };
+    return start(['release', intent.threadId], { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3 } });
+  };
+  // the same deterministic branch, seen through thread show: may be its own
+  await assert.rejects(run([later], { th7: 'orq/test/a-a1' }), /refused: T3 thread th7 may be this start's/);
+  // no branch yet and this unit's own title, or no title: may be its own
+  await assert.rejects(run([{ ...later, title: unitTitle(unitSpec('a')) }], {}), /refused: T3 thread th7/);
+  await assert.rejects(run([later], {}), /refused: T3 thread th7/);
+  // shown whatever its instance and model: a thread on another model on this unit's launch branch may be its own
+  await assert.rejects(run([{ ...later, instance: 'q', model: 'z' }], { th7: 'orq/test/a-a2-l3' }), /refused: T3 thread th7/);
+  // only the exact launch branch shape: a branch of unit "a-b", or not under this plan's orq/test, is another's
+  assert.equal(await run([later, { ...later, id: 'th9' }], { th7: 'orq/test/a-b-a1', th9: 'orq/other/a-a1' }), 0);
+  // another unit's branch, and another unit's title with no branch yet: released
+  assert.equal(await run([later, { ...later, id: 'th8', title: unitTitle(b) }], { th7: 'orq/test/library-compatibility-boundaries-a1' }), 0);
+  assert.deepEqual(await listLeases(leasesDir(p.env)), []);
+});
+
+test('start release: a decision asked before any plan started is matched by its orq/ask-<n>-<time> branch', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const at = Date.now() - 60 * 60_000;
+  const intent = {
+    threadId: 'reserve-5-project-ask-1-a1', project: p.repo, unit: 'ask-1', kind: 'ask', ask: 1, instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true,
+  };
+  const later = { id: 'th7', status: 'running', updatedAt: at + 5 * 60_000, instance: 'q', model: 'z', branch: null, title: null };
+  const run = async (branch) => {
+    await writeLease(leasesDir(p.env), intent);
+    const t3 = { listThreads: () => [later], showThread: (id) => ({ thread: { id, branch } }) };
+    return start(['release', intent.threadId], { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3 } });
+  };
+  await assert.rejects(run(`orq/ask-1-${at.toString(36)}`), /refused: T3 thread th7 may be this start's/);
+  assert.equal(await run(`orq/ask-12-${at.toString(36)}`), 0); // another decision's branch
 });
 
 test('start release: refuses when the launch branch has commits past its base; a release takes the key out of the authors', async (t) => {

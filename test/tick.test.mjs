@@ -170,6 +170,12 @@ test('fix units go first: a fix unit takes the free gate slot and the free launc
   assert.deepEqual(fb, ['f']);
 });
 
+test('a stopped thread proven never to have run records launch-never-ran before its thread-ended', () => {
+  const r = go([launched('a')], { threads: { 't-a': { ...thread('t-a', { status: 'failed' }), neverRan: { status: 'failed', branch: 'missing' } } } });
+  assert.deepEqual(evTypes(r), ['launch-never-ran:a', 'thread-ended:a']);
+  assert.deepEqual([r.events[0].launch, r.events[0].key, r.events[0].threadId], [1, 'a::m2', 't-a']);
+});
+
 test('rule 3: provider failure removes the lease, records failure, and relaunches on another key (the failed one cools down)', () => {
   const r = go([launched('a')], { threads: { 't-a': thread('t-a', { status: 'failed' }) } });
   assert.deepEqual(evTypes(r), ['thread-ended:a']);
