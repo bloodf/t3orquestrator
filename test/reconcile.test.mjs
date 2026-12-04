@@ -104,6 +104,26 @@ test('tendLeases: a plan unit named review-api is a unit lease, not a review lea
   assert.deepEqual(r, { refreshed: ['th-r'], removed: [], notes: [] });
 });
 
+test('tendLeases: an abandoned lease frees its slot after twice stallMinutes of quiet since its abandonment, and counts again when T3 moves it', async (t) => {
+  const s = await setup(t);
+  await writeLease(s.dir, s.ahead('a', { abandoned: true, abandonedAt: NOW - 10 * MIN }));
+  const state = await readState(s.p.repo);
+  const stallMs = 20 * MIN;
+  const blocked = async () => (await s.leases()).find((l) => l.threadId === 'th-a').blocked;
+  // quiet for an hour, but given up only 10 min ago: the clock starts at the abandonment
+  await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'running', updatedAt: NOW - 60 * MIN } }, { stallMs });
+  assert.equal(await blocked(), false);
+  await writeLease(s.dir, { ...(await s.leases()).find((l) => l.threadId === 'th-a'), abandonedAt: NOW - 40 * MIN });
+  await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'running', updatedAt: NOW - 39 * MIN } }, { stallMs });
+  assert.equal(await blocked(), false); // an update after the abandonment restarts the clock
+  await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'running', updatedAt: NOW - 60 * MIN } }, { stallMs });
+  assert.equal(await blocked(), true);
+  await tendLeases(s.fx, state, { 'th-a': { id: 'th-a', status: 'running', updatedAt: NOW - MIN } }, { stallMs });
+  assert.equal(await blocked(), false);
+  await tendLeases(s.fx, state, {}, { stallMs }); // not listed: no evidence either way, so it counts
+  assert.equal(await blocked(), false);
+});
+
 test('tendLeases: a just-started review lease whose thread is not listed yet is kept for the grace period', async (t) => {
   const s = await setup(t);
   const reviews = path.join(s.p.repo, '.orq', 'reviews.json');

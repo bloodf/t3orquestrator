@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { abandonLease as abandonAt } from '../lib/leases.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -110,4 +111,25 @@ test('confirmed live gate stays counted beyond the legacy age ceiling', async ()
   assert.equal(gateLeaseLive(gate, probes), true);
   assert.equal(gateLeaseLive(gate, { ...probes, procStart: () => 'reused' }), false);
   assert.equal(gateLeaseLive(gate, { ...probes, isAlive: () => false }), false);
+});
+
+test('abandonLease records abandonedAt once: a second abandonment keeps the first time', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-abandon-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await writeLease(dir, {
+    threadId: 'th', project: '/p', unit: 'a', instance: 'pa', model: 'm', startedAt: 1, heartbeatAt: 1,
+  });
+  await abandonAt(dir, 'th', 100);
+  await abandonAt(dir, 'th', 200);
+  const [l] = await listLeases(dir);
+  assert.deepEqual([l.abandoned, l.abandonedAt], [true, 100]);
+});
+
+test('runningByInstance leaves out an abandoned lease freed as quiet, and keeps a blocked unit lease out of nothing else', () => {
+  const leases = [
+    { ...lease('t1', 'a'), abandoned: true, blocked: true },
+    { ...lease('t2', 'a'), abandoned: true, blocked: false },
+    { ...lease('t3', 'b'), blocked: true },
+  ];
+  assert.deepEqual(runningByInstance(leases), { a: 1, b: 1 });
 });

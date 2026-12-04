@@ -44,7 +44,7 @@ Read [How it works](docs/how-it-works.md) for the full sequence.
 - Tested on macOS against one T3 Code nightly. There has been no testing on Windows.
 - The `t3` CLI is not a stable interface. A T3 Code update can break the adapter. [docs/t3-surface.md](docs/t3-surface.md) records the version it was verified against.
 - Workers run in T3's full-access mode: they edit files and run commands without asking. Use this only in projects where you would let an agent work unattended.
-- A global agent instruction file that mandates another dispatch or routing procedure conflicts with the playbook. Exempt projects that use this kit from it.
+- A global agent instruction file that mandates another dispatch or routing procedure conflicts with the playbook. Exempt projects that use this kit from it with the block in [BOOTSTRAP.md](BOOTSTRAP.md), on every provider the orchestrators run on.
 - Some providers report no model list to T3 Code. The orchestrator then asks you once for the model names you run there.
 - The gate runs project code as you; it is not a sandbox. See [SECURITY.md](SECURITY.md).
 - There is no token-usage accounting, because T3's CLI does not expose token usage. Account limits are read from T3's own usage probe, so routing skips a model at its limit until the reset: see [Account usage](docs/scheduling.md#account-usage).
