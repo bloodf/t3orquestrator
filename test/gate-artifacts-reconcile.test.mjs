@@ -11,7 +11,7 @@ import { gateArtifacts, recoverDeadGate } from '../lib/commands/gate-artifacts.m
 import { createGit, defaultExec } from '../lib/git.mjs';
 import { readLines } from '../lib/store.mjs';
 import { gateFile, ledgerPath } from '../lib/paths.mjs';
-import { identityOf } from '../lib/process-identity.mjs';
+import { identityOf, startKey } from '../lib/process-identity.mjs';
 
 const moduleURL = new URL('../lib/artifacts.mjs', import.meta.url).href;
 const GUARD = { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved; reconcile before another gate' };
@@ -134,7 +134,7 @@ test('a reused pid with a different start identity counts as dead; an unreadable
   const p = liveGate(t);
   const unknown = reconcileGateArtifact(p.repo, p.dir, { timeoutMs: 1, alive: () => true, startKey: () => null });
   assert.match(unknown.error, /not provably dead/);
-  const r = reconcileGateArtifact(p.repo, p.dir, { timeoutMs: 1, alive: () => true, startKey: () => 'ticks:1' });
+  const r = reconcileGateArtifact(p.repo, p.dir, { timeoutMs: 1, alive: () => true, startKey: (pid) => startKey(pid).replace(/\d+$/, '1') });
   assert.equal(r.reconciled, true, r.error);
   assert.deepEqual(r.evidence.proofs.map((x) => x.proof), ['pid reused: start time differs', 'pid reused: start time differs']);
   assert.equal(readGateArtifact(p.repo, p.dir).state.phase, 'retained');
@@ -238,6 +238,16 @@ test('the poll recovers a gate stopped by the guard, keeps it recovered until a 
   assert.equal((await recoverDeadGate(fx, 'unit', 1, GUARD, notes)).recovered, undefined);
 });
 
+test('the poll does not preserve a reconciled checkout that a live process still uses', async (t) => {
+  const p = killedGate(t);
+  assert.equal((await cli(p, ['reconcile', 'unit'])).code, 0);
+  const notes = [];
+  const fx = { cwd: p.repo, git: createGit({ exec: defaultExec }), reconcileDeps: { processesUsing: () => [4242] } };
+  assert.equal((await recoverDeadGate(fx, 'unit', 1, GUARD, notes)).recovered, undefined);
+  assert.match(notes[0], /live processes use the checkout: 4242/);
+  assert.equal(readGateArtifact(p.repo, p.dir).state.phase, 'retained');
+});
+
 test('the poll goes straight to preserve after a manual reconcile', async (t) => {
   const p = killedGate(t);
   assert.equal((await cli(p, ['reconcile', 'unit'])).code, 0);
@@ -252,7 +262,14 @@ test('automatic reconcile makes at most three spaced attempts per allocation', a
   const notes = [];
   const start = Date.now();
   const poll = (ms) => recoverDeadGate({ cwd: q.repo, git: createGit({ exec: defaultExec }), reconcileDeps: { now: start + ms } }, 'unit', 1, GUARD, notes);
-  for (const ms of [0, 1000, 60_000, 61_000, 180_000, 10 * 60_000, 60 * 60_000]) assert.equal((await poll(ms)).recovered, undefined);
+  // deferred (neither started nor judged by the tick) while a later attempt remains
+  const deferred = [];
+  for (const ms of [0, 1000, 60_000, 61_000, 180_000, 10 * 60_000, 60 * 60_000]) {
+    const g = await poll(ms);
+    assert.equal(g.recovered, undefined);
+    deferred.push(g.deferred === true);
+  }
+  assert.deepEqual(deferred, [true, true, true, true, false, false, false]);
   assert.equal(notes.length, 3, notes.join('\n'));
   assert.ok(notes.every((n) => /automatic reconcile refused: .*alive or not provably dead/.test(n)));
   assert.equal(readGateArtifact(q.repo, q.dir).state.phase, 'active');

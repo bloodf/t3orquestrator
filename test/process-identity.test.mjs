@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { processStart } from '../lib/leases.mjs';
 import {
-  identityOf, ownerDeath, parseLstart, processesUsing, startEpoch, startKey, LEGACY_START_SLACK_MS,
+  identityOf, ownerDeath, parseLstart, processesUsing, startEpoch, startKey,
 } from '../lib/process-identity.mjs';
 
 const host = os.hostname();
@@ -29,7 +29,7 @@ test('a current record is dead only when the pid is gone or its start identity, 
   assert.equal(ownerDeath(me), null);
   assert.equal(ownerDeath({ ...me, host: 'elsewhere' }, { alive: () => false }), null);
   assert.equal(ownerDeath(me, { alive: () => false }), 'pid absent');
-  assert.equal(ownerDeath({ ...me, startKey: 'ticks:1' }), 'pid reused: start time differs');
+  assert.equal(ownerDeath({ ...me, startKey: me.startKey.replace(/\d+$/, '1') }), 'pid reused: start time differs');
   assert.equal(ownerDeath(me, { startKey: () => null }), null);
   assert.equal(ownerDeath({ ...me, boot: 'old-boot' }, { boot: 'new-boot' }), 'boot id differs');
 });
@@ -41,13 +41,13 @@ test('a pid recorded in another PID namespace proves nothing', () => {
   assert.equal(ownerDeath(me, { alive: () => false, pidns: 'pid:[1]' }), 'pid absent');
 });
 
-test('a legacy record compares its lstart by epoch, with slack; an unparsable one proves nothing', () => {
-  const started = new Date(startEpoch(process.pid));
-  const legacy = { host, pid: process.pid, start: lstart(started) };
+test('a legacy record (no startKey) is dead only by an absent pid or another boot; a start read another way proves nothing', () => {
+  const legacy = { host, pid: process.pid, start: lstart(new Date(Date.now() - 3600_000)) };
   assert.equal(ownerDeath(legacy), null);
-  assert.equal(ownerDeath({ ...legacy, start: lstart(new Date(started.getTime() - LEGACY_START_SLACK_MS + 1000)) }), null);
-  assert.equal(ownerDeath({ ...legacy, start: lstart(new Date(started.getTime() - 3600_000)) }), 'pid reused: start time differs');
-  assert.equal(ownerDeath({ ...legacy, start: 'jeudi 4 déc. 2026' }), null);
+  assert.equal(ownerDeath(legacy, { alive: () => false }), 'pid absent');
+  assert.equal(ownerDeath({ ...legacy, boot: 'old-boot' }, { boot: 'new-boot' }), 'boot id differs');
+  const kind = startKey(process.pid).startsWith('ticks:') ? 'epoch:1' : 'ticks:1';
+  assert.equal(ownerDeath({ ...legacy, startKey: kind }), null);
 });
 
 test('processes using a directory: this process is found by an open fd; an unlistable answer is null', (t) => {

@@ -516,6 +516,12 @@ test('rule 2: a gate that could not complete reports why when the gate process l
   assert.equal(twice.events[0].reason, 'gate could not complete: orq: globs must be an array');
 });
 
+test('rule 2: a gate whose dead allocation awaits another automatic reconcile is neither started nor judged', () => {
+  const deferred = { a: { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved', deferred: true } };
+  const r = go([launched('a'), ended('a'), gateStarted('a'), gateStarted('a')], { gates: deferred });
+  assert.deepEqual([types(r), evTypes(r)], [[], []]);
+});
+
 test('rule 2: a gate whose dead allocation was reconciled and preserved starts again past the start limit', () => {
   const recovered = { a: { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved', recovered: true } };
   assert.deepEqual(types(go([launched('a'), ended('a'), gateStarted('a'), gateStarted('a')], { gates: recovered })), ['gate-start']);
