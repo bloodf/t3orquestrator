@@ -432,24 +432,34 @@ const solo = {
 const onA = (u, key) => launched(u, { key: `a::${key}`, model: key, threadId: `t-${u}` });
 const failedThread = (...ids) => ({ threads: Object.fromEntries(ids.map((id) => [id, thread(id, { status: 'failed' })])) });
 
-test('same-poll strike: one instance, 1st failure relaunches there flagged avoided, 2nd waits for the cooldown', () => {
+test('same-poll strike: one instance, each failure cools only its model; the next relaunches on another model there, flagged avoided', () => {
   const plan1 = { goal: 'g', units: [unit('a')] };
   const first = go([onA('a', 'm2')], { registry: solo, plan: plan1, ...failedThread('t-a') });
   const [l] = launches(first);
   assert.deepEqual([l.key, l.avoided], ['a::m2x', true]);
   const persisted = recordFailure(solo, 'a::m2', { now: NOW, jobClass: 'implement', kind: 'unknown' });
   const second = go([onA('a', 'm2'), ended('a', 'failed'), onA('a', 'm2x')], { registry: persisted, plan: plan1, ...failedThread('t-a') });
-  assert.deepEqual(launches(second), []);
-  assert.deepEqual(evTypes(second), ['thread-ended:a']);
-  assert.equal(second.report.unroutable[0].retryAt, NOW + 10 * MIN);
-  assert.match(second.report.unroutable[0].reason, /cooling down/);
+  const [again] = launches(second);
+  assert.deepEqual([again.key, again.avoided], ['a::m3', true]); // the instance never cools for failures that name no reason
 });
 
-test('same-poll strike: two units failing on one instance are not relaunched on it in that poll', () => {
+test('same-poll strike: two units failing on one instance move to another instance; a fresh unit may still use it', () => {
   const two = { ...solo, instances: { a: { ...inst }, b: { ...inst } }, models: { ...solo.models, ...Object.fromEntries([model('b', 'm4', 4)]) } };
   const four = { goal: 'g', units: [unit('a'), unit('c'), unit('d'), unit('e')] };
   const r = go([...doneA, onA('c', 'm2'), onA('e', 'm2x')], { registry: two, plan: four, ...failedThread('t-c', 't-e') });
-  assert.deepEqual(launches(r).map((x) => [x.unit, x.instance]), [['c', 'b'], ['d', 'b'], ['e', 'b']]);
+  assert.deepEqual(launches(r).map((x) => [x.unit, x.instance]), [['c', 'b'], ['d', 'a'], ['e', 'b']]);
+});
+
+test('an unknown failure cools only its model, but the unit\'s next attempt goes to another instance that can serve it', () => {
+  const pair = { ...solo, instances: { a: inst, b: inst }, models: { ...solo.models, ...Object.fromEntries([model('b', 'm2', 2)]) } };
+  const plan1 = { goal: 'g', units: [unit('a')] };
+  const first = go([onA('a', 'm2')], { registry: pair, plan: plan1, ...failedThread('t-a') });
+  assert.deepEqual(launches(first).map((l) => l.key), ['b::m2']); // not a::m2x, on the instance that just failed
+  // with the failure persisted (model-only cooldown), the next poll still prefers the other instance
+  const persisted = recordFailure(pair, 'a::m2', { now: NOW, jobClass: 'implement', kind: 'unknown' });
+  assert.equal(persisted.instances.a.cooldownUntil, null);
+  const second = go([onA('a', 'm2'), ended('a', 'failed')], { registry: persisted, plan: plan1 });
+  assert.deepEqual(launches(second).map((l) => l.key), ['b::m2']);
 });
 
 test('a completed thread marks its instance alive', () => {
@@ -721,7 +731,7 @@ test('limit: the unit relaunches at once on another instance and family; no fail
   assert.deepEqual(r.events.map((e) => [e.type, e.status, e.limit]), [['thread-ended', 'failed', LIMIT]]);
   assert.deepEqual(r.actions.slice(0, 2), [
     { type: 'lease-remove', unit: 'a', threadId: 't-a', terminal: { id: 't-a', status: 'failed', updatedAt: NOW - MIN } },
-    { type: 'record-limit', unit: 'a', key: 'a::m2', limit: LIMIT },
+    { type: 'record-limit', unit: 'a', key: 'a::m2', limit: LIMIT, running: 0 }, // the fixture's leases name no instance
   ]);
   const [l] = launches(r);
   assert.deepEqual([l.key, l.attempt], ['c::o2', 1]); // b::g2 is another instance but the same family

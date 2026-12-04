@@ -29,7 +29,7 @@ async function invoke(args, extra = {}) {
 test('probe prints summary line and reasons', async () => {
   const r = await invoke(['probe']);
   assert.equal(r.code, 0);
-  assert.equal(r.out, 'cap=5 cores=10 mem_gb=12.3 load1=2.10 reasons="cpu: 10 cores allow 5"\n');
+  assert.equal(r.out, 'cap=6 cores=10 mem_gb=12.3 load1=2.10 reasons="mem: 0 running + available memory allows 6 more"\n');
   assert.equal(r.err, '');
 });
 
@@ -37,7 +37,7 @@ test('probe --json prints one JSON object', async () => {
   const r = await invoke(['probe', '--json']);
   assert.equal(r.code, 0);
   const obj = JSON.parse(r.out);
-  assert.equal(obj.cap, 5);
+  assert.equal(obj.cap, 6);
   assert.equal(obj.cores, 10);
   assert.ok(Array.isArray(obj.reasons));
   assert.equal(r.out.trim().split('\n').length, 1);
@@ -67,7 +67,7 @@ test('probe rejects unknown flags with exit 2', async () => {
 
 test('probe includes machine notes in reasons', async () => {
   const r = await invoke(['probe'], { readMachine: () => ({ ...machine(), notes: ['mem: fallback to os.freemem (x)'] }) });
-  assert.match(r.out, /reasons="cpu: 10 cores allow 5; mem: fallback to os\.freemem \(x\)"/);
+  assert.match(r.out, /reasons="mem: 0 running \+ available memory allows \d+ more; mem: fallback to os\.freemem \(x\)"/);
 });
 
 test('help, --help and no args list commands', async () => {
@@ -104,4 +104,19 @@ test('thrown errors become "orq: message" with exit 1', async () => {
 test('smoke: bin/orq.mjs --version', () => {
   const out = execFileSync(process.execPath, [fileURLToPath(new URL('../bin/orq.mjs', import.meta.url)), '--version'], { encoding: 'utf8' });
   assert.match(out.trim(), /^\d+\.\d+\.\d+/);
+});
+
+test('probe counts the threads already running: their memory is gone from the available figure', async () => {
+  const { writeLease } = await import('../lib/leases.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-cli-'));
+  try {
+    for (const id of ['t1', 't2']) {
+      await writeLease(path.join(dir, 'leases'), { threadId: id, project: dir, unit: id, instance: 'i', model: 'm', startedAt: Date.now(), heartbeatAt: Date.now() });
+    }
+    const out = [];
+    await run(['probe'], { stdout: { write: (x) => out.push(x) }, stderr: { write: () => {} }, env: { T3ORQ_HOME: dir }, cwd: dir, readMachine: machine });
+    assert.match(out.join(''), /^cap=8 .*reasons="mem: 2 running \+ available memory allows 6 more"/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

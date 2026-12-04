@@ -104,3 +104,57 @@ test('preferInstances: after a failure the unit moves to the preferred sibling i
   assert.deepEqual(go({}), ['claude::sonnet', 'codex-2::sol', 'codex::sol']); // no preference: another family first, as before
   assert.deepEqual(go({ preferInstances: ['^codex(-[0-9]+)?$'] }), ['codex-2::sol', 'claude::sonnet', 'codex::sol']);
 });
+
+// a concurrency refusal as a Codex turn error names it: too many at once, not a used-up quota
+const RATE = '429 Too Many Requests: too many concurrent requests for this account. Please try again in 20s.';
+
+test('a Codex concurrency refusal read from T3\'s log limits its instance to one below what ran; a used-up quota does not', async () => {
+  const { providerFailure } = await import('../lib/tick-util.mjs');
+  const models = [mod('codex', 'sol', 'openai'), mod('claude', 'sonnet', 'anthropic')];
+  const registry = { version: 1, instances: { codex: { ...inst, limit: null }, claude: { ...inst, limit: null } }, models: Object.fromEntries(models) };
+  const lease = (threadId, instance) => ({ threadId, instance, project: '/p', unit: threadId, blocked: false });
+  const refused = (said) => {
+    const { limit } = observeThreads(fx([], said), plan, state, [failed])['mcp:t1'];
+    const t = {
+      now: NOW, st: state, plan, registry, events: [], actions: [], slots: 0, threads: {},
+      leases: [lease('mcp:t1', 'codex'), lease('mcp:t2', 'codex'), lease('mcp:t3', 'codex'), lease('mcp:t4', 'claude')],
+    };
+    providerFailure(t, 'u', { ...state.units.u, key: 'codex::sol', threadId: 'mcp:t1' }, 'failed', limit);
+    return { t, limit };
+  };
+  const { t, limit } = refused(RATE);
+  assert.equal(limit.kind, 'limit');
+  assert.deepEqual([t.registry.instances.codex.adaptiveLimit, t.registry.instances.codex.adaptiveAt], [2, NOW]);
+  assert.equal(t.registry.instances.claude.adaptiveLimit, undefined);
+  assert.equal(t.actions.find((a) => a.type === 'record-limit').running, 3); // persisted by effects.mjs the same way
+  // the short hold ended: only the learned limit is left, and it outlives the hold
+  const pick = (running, now) => route({ registry: t.registry, rules, job: 'implement', now, running }).candidates.map((c) => c.key);
+  assert.ok(!pick({ codex: 2 }, limit.until).includes('codex::sol')); // at the limit the refusal showed
+  assert.ok(pick({ codex: 1 }, limit.until).includes('codex::sol'));
+  assert.ok(pick({ codex: 2 }, NOW + 6 * 3600_000).includes('codex::sol')); // 6 h without a refusal: one more
+  assert.ok(!pick({}, NOW).includes('codex::sol')); // and the refused model itself cools until the reset
+  // the usage limit (REFUSAL) is a used-up quota: it cools, and learns no concurrency limit
+  const quota = refused(REFUSAL);
+  assert.equal(quota.limit.kind, 'limit');
+  assert.equal(quota.t.registry.instances.codex.adaptiveLimit, undefined);
+});
+
+test('instanceLeases: live leases on the instance; another launch\'s pending reservation does not count, the refused one does', async (t) => {
+  const { instanceLeases } = await import('../lib/launch.mjs');
+  const { writeLease } = await import('../lib/leases.mjs');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-inst-leases-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'leases');
+  const lease = (threadId, over = {}) => writeLease(dir, {
+    threadId, project: '/p', unit: threadId, instance: 'codex', model: 'sol', startedAt: NOW, heartbeatAt: NOW, ...over,
+  });
+  await lease('run-1');
+  await lease('run-2');
+  await lease('mine', { reservation: true, startPending: true });
+  await lease('other', { reservation: true, startPending: true });
+  await lease('stale', { reservation: true, startedAt: NOW - 24 * 3600_000, heartbeatAt: NOW - 24 * 3600_000 }); // expired
+  await lease('elsewhere', { instance: 'claude' });
+  const fx = { env: { T3ORQ_HOME: home }, now: () => NOW };
+  assert.equal(await instanceLeases(fx, 'codex', 'mine'), 3);
+  assert.equal(await instanceLeases(fx, 'codex'), 2);
+});

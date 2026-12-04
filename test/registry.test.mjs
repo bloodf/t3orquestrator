@@ -162,11 +162,11 @@ test('setTier: validation, precedence, unknown key', () => {
 test('backoff values and cap', () => {
   assert.equal(backoff(1), 10 * MIN);
   assert.equal(backoff(2), 20 * MIN);
-  assert.equal(backoff(3), 40 * MIN);
-  assert.equal(backoff(20), 300 * MIN);
+  assert.equal(backoff(3), 30 * MIN); // at most 30 minutes
+  assert.equal(backoff(20), 30 * MIN);
 });
 
-test('recordFailure: model backoff, instance cooldown from the second consecutive failure', () => {
+test('recordFailure: model backoff only; the instance never cools for failures that name no reason', () => {
   const key = 'provider-e::model-small';
   let reg = deepFreeze(synced());
   reg = recordFailure(reg, key, { now: 1000, jobClass: 'implement', kind: 'provider' });
@@ -176,10 +176,9 @@ test('recordFailure: model backoff, instance cooldown from the second consecutiv
   assert.equal(reg.models[key].outcomes.implement, undefined); // a provider failure says nothing about the work
   reg = recordFailure(reg, key, { now: 2000, kind: 'provider' });
   assert.equal(reg.models[key].cooldownUntil, 2000 + 20 * MIN);
-  assert.equal(reg.instances['provider-e'].cooldownUntil, 2000 + 10 * MIN);
-  reg = recordFailure(reg, key, { now: 3000, kind: 'provider' });
-  assert.equal(reg.instances['provider-e'].failures, 3);
-  assert.equal(reg.instances['provider-e'].cooldownUntil, 3000 + 20 * MIN);
+  reg = recordFailure(reg, key, { now: 3000, kind: 'unknown' });
+  assert.equal(reg.models[key].cooldownUntil, 3000 + 30 * MIN);
+  assert.deepEqual([reg.instances['provider-e'].failures, reg.instances['provider-e'].cooldownUntil], [0, null]);
 });
 
 test('recordSuccess resets model and instance, counts outcomes', () => {
@@ -239,28 +238,20 @@ test('recordFailure kinds', () => {
   assert.equal(r.instances['provider-e'].failures, 0);
   assert.equal(r.models[key].outcomes.x, undefined);
   const p = recordFailure(base, key, { now: 1, kind: 'provider' });
-  assert.deepEqual([p.models[key].cooldownUntil, p.instances['provider-e'].failures], [1 + 10 * MIN, 1]);
+  assert.deepEqual([p.models[key].cooldownUntil, p.instances['provider-e'].cooldownUntil], [1 + 10 * MIN, null]);
   const u = recordFailure(base, key, { now: 1 });
-  assert.deepEqual([u.models[key].cooldownUntil, u.instances['provider-e'].failures], [1 + 10 * MIN, 1]);
-  const confirmed = harvestThreads(base, [{ status: 'completed', instance: 'provider-e', model: 'model-small', updatedAt: 5 }], { suggestions });
-  assert.equal(recordFailure(confirmed, key, { now: 1 }).instances['provider-e'].failures, 1);
+  assert.deepEqual([u.models[key].cooldownUntil, u.instances['provider-e'].cooldownUntil], [1 + 10 * MIN, null]);
 });
 
-test('two consecutive failures on an instance cool it down, confirmed or not', () => {
+test('unknown failures in a row on every model of an instance cool only those models, never the instance', () => {
   const c = { providers: [provider('a', ['m-1', 'm-2', 'm-3'])] };
   const reg = deepFreeze(merge(emptyRegistry(), c).registry);
-  const one = recordFailure(reg, 'a::m-1', { now: 10 });
-  assert.deepEqual([one.instances.a.failures, one.instances.a.cooldownUntil], [1, null]);
-  const two = recordFailure(one, 'a::m-2', { now: 20, kind: 'provider' });
-  assert.deepEqual([two.instances.a.failures, two.instances.a.cooldownUntil], [2, 20 + 10 * MIN]);
-  const three = recordFailure(two, 'a::m-3', { now: 30 });
-  assert.equal(three.instances.a.cooldownUntil, 30 + 20 * MIN);
-  const healed = recordFailure(recordSuccess(one, 'a::m-3', { now: 15 }), 'a::m-2', { now: 20 });
-  assert.deepEqual([healed.instances.a.failures, healed.instances.a.cooldownUntil], [1, null]);
+  const three = recordFailure(recordFailure(recordFailure(reg, 'a::m-1', { now: 10 }), 'a::m-2', { now: 20, kind: 'provider' }), 'a::m-3', { now: 30 });
+  assert.equal(three.instances.a.cooldownUntil, null);
+  assert.deepEqual(['m-1', 'm-2', 'm-3'].map((m) => three.models[`a::${m}`].cooldownUntil), [10 + 10 * MIN, 20 + 10 * MIN, 30 + 10 * MIN]);
   const rejected = recordFailure(recordFailure(reg, 'a::m-1', { now: 10, kind: 'model-rejected' }), 'a::m-2', { now: 20, kind: 'model-rejected' });
   assert.deepEqual([rejected.instances.a.failures, rejected.instances.a.cooldownUntil], [0, null]);
 });
-
 test('addModel: validation, creation, existing entries', () => {
   const reg = deepFreeze(synced());
   const arg = { instance: 'provider-e', model: 'mine', tier: 4, source: 'user' };
@@ -291,14 +282,14 @@ test('rejected models stay unavailable across merges until cleared', () => {
   assert.equal(merge(ok, caps, 70).registry.models[key].available, true);
 });
 
-test('markAlive resets the instance only; failure, alive, failure is not two in a row', () => {
+test('markAlive resets the instance only; failures never count against the instance', () => {
   const c = { providers: [provider('a', ['m-1', 'm-2'])] };
   const one = recordFailure(merge(emptyRegistry(), c).registry, 'a::m-1', { now: 10 });
   const alive = markAlive(deepFreeze(recordFailure(one, 'a::m-2', { now: 20 })), 'a::m-2', 30);
   assert.deepEqual([alive.instances.a.failures, alive.instances.a.cooldownUntil], [0, null]);
   assert.deepEqual([alive.models['a::m-2'].failures, alive.models['a::m-2'].cooldownUntil], [1, 20 + 10 * MIN]);
   const again = recordFailure(markAlive(one, 'a::m-1', 15), 'a::m-2', { now: 40 });
-  assert.deepEqual([again.instances.a.failures, again.instances.a.cooldownUntil], [1, null]);
+  assert.deepEqual([again.instances.a.failures, again.instances.a.cooldownUntil], [0, null]);
 });
 
 test('providersLine: the pool at a glance, every instance in exactly one group', async () => {

@@ -182,10 +182,10 @@ test('config get/set for project and machine', async () => {
   assert.equal((await orq(['config', 'set', 'autonomy', 'review-fix'], s)).code, 0);
   assert.equal((await read(path.join(s.cwd, '.orq/config.json'))).autonomy, 'review-fix');
   assert.equal((await orq(['config', 'set', '--machine', 'cap', '3'], s)).code, 0);
-  assert.deepEqual(JSON.parse((await orq(['config', 'get', '--machine'], s)).out), { cap: 3, perInstanceLimit: 2 });
+  assert.deepEqual(JSON.parse((await orq(['config', 'get', '--machine'], s)).out), { cap: 3 });
   assert.equal((await orq(['config', 'set', 'cap', '1'], s)).code, 0); // the project's own cap
   assert.equal((await read(path.join(s.cwd, '.orq/config.json'))).cap, 1);
-  assert.deepEqual(JSON.parse((await orq(['config', 'get', '--machine'], s)).out), { cap: 3, perInstanceLimit: 2 });
+  assert.deepEqual(JSON.parse((await orq(['config', 'get', '--machine'], s)).out), { cap: 3 });
   const zero = await orq(['config', 'set', 'cap', '0'], s);
   assert.deepEqual([zero.code, zero.err], [1, 'orq: cap must be a positive integer, got 0\n']);
   assert.equal((await orq(['config', 'set', 'cap', 'null'], s)).code, 0);
@@ -232,6 +232,7 @@ test('plan check: ok and errors', async () => {
     threadId: 'reserve-1', project: '/other', unit: 'x', instance: 'i', model: 'm', reservation: true, startedAt: NOW - 40 * 60_000,
   }));
   await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({}));
+  await fs.writeFile(path.join(s.home, 'config.json'), JSON.stringify({ cap: 4 })); // a fixed cap: the memory cap grows with the threads running
   const free = (out) => Number(/^machine free slots (\d+)/m.exec(out)[1]);
   const defaultTtl = free((await orq(['plan', 'check'], s)).out);
   await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ leaseTtlMinutes: 60 }));
