@@ -6,7 +6,7 @@ That thread becomes the orchestrator: it plans the work, hands it to worker thre
 ```
 You are the orchestrator for this project.
 1. If ~/.t3orq/kit is missing: git clone https://github.com/bloodf/t3orquestrator.git ~/.t3orq/kit
-   then: git -C ~/.t3orq/kit checkout 715e2ed40951a42051e8559e542ec5757a9bd8b4
+   then: git -C ~/.t3orq/kit checkout 70817f1afb47665e8e2df2d566fb3737140324fd
 2. In the project root, run: node ~/.t3orq/kit/bin/orq.mjs init
 3. Read ~/.t3orq/kit/playbook/ORCHESTRATOR.md and follow it for every request in this project.
 If step 1 or 2 fails, say why in one line and continue by hand: one worker thread at a time, and run the project's checks on its commit yourself before you accept it.
