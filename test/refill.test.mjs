@@ -71,7 +71,8 @@ async function orq(args, p, { now = NOW, ...deps } = {}) {
   return { code, out: out.join('') };
 }
 
-// gh answering the REST issues list (issues and pull requests, as `--paginate --slurp` pages); every call recorded
+// gh answering the REST issues list (issues and pull requests, one JSON object per line, as `--paginate --jq '.[]'`
+// prints them); every call recorded
 function fakeGh(issues, prs = [], onCall = () => {}) {
   const calls = [];
   const opts = [];
@@ -87,7 +88,7 @@ function fakeGh(issues, prs = [], onCall = () => {}) {
     argsSeen.push(args);
     if (args[0] === 'api') {
       onCall();
-      return { code: 0, stdout: JSON.stringify([items.slice(0, 3), items.slice(3)]), stderr: '' };
+      return { code: 0, stdout: items.map((i) => `${JSON.stringify(i)}\n`).join(''), stderr: '' };
     }
     return { code: 1, stdout: '', stderr: `unexpected gh ${args.join(' ')}` };
   };
@@ -180,7 +181,7 @@ test('backlog: appends exactly free - startable issue units, by parity and label
   assert.equal(await inboxCount(p.repo), 0); // the backlog filled the gap: no message
   assert.match(r.out, /note: backlog: appended issue-2, issue-4, issue-14/);
   // one read-only REST call, every page, oldest first (`gh issue list --json` has no author association)
-  assert.deepEqual(gh.args, [['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/issues?state=open&sort=created&direction=asc&per_page=100']]);
+  assert.deepEqual(gh.args, [['api', '--paginate', '--jq', '.[]', 'repos/{owner}/{repo}/issues?state=open&sort=created&direction=asc&per_page=100']]);
   assert.deepEqual(gh.opts.map((o) => o.timeoutMs), [30_000]); // inside the 90 s a pump's poll may hold the lock
   assert.equal((await orq(['plan', 'check'], p)).code, 0); // the same validation orq plan runs
 });
@@ -206,6 +207,10 @@ test('backlog: missing or signed-out gh degrades to the starvation message and n
   const out = await orq(['pump'], q, { exec: fakeT3(q).exec, ghExec: () => ({ code: 4, stdout: '', stderr: 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable.' }) });
   assert.match(out.out, /note: backlog: gh api issues failed: To get started with GitHub CLI, please run: +gh auth login$/m);
   assert.equal(await inboxCount(q.repo), 1);
+  const g = await setup(t, { backlog: { source: 'github-issues', labels: ['ready'] } });
+  const garbled = await orq(['pump'], g, { exec: fakeT3(g).exec, ghExec: () => ({ code: 0, stdout: '{"number":1}\n[1,2]\n', stderr: '' }) });
+  assert.match(garbled.out, /note: backlog: gh api issues failed: /); // a line that is not one object: nothing is added
+  assert.deepEqual((await readPlan(g)).units.map((x) => x.id), ['a']);
 });
 
 test('the pump never judges: the starvation message stays in the inbox for the coordinator', async (t) => {

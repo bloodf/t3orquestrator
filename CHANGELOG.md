@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - The `backlog` refill no longer imports every open issue. `labels` is now required: `orq config set backlog` refuses a backlog without them (`backlog needs labels: ...`), and a config saved earlier without labels still loads but adds no units, with a note. Issues with sub-issues, and issues with a label or title word among `epic`, `tracking`, `meta`, `umbrella`, `needs-owner`, `owner`, `blocked`, `question`, `discussion` (any case, plus the new `backlog.exclude` words), are never promoted. A project without `checks.unit` gets no backlog units: `checks.full` is no longer used as their evidence.
+- The backlog no longer needs gh 2.48 or later: it reads issues with `gh api --paginate --jq '.[]'` (one JSON object per line) instead of `--slurp`, which older gh refused with `unknown flag: --slurp`.
 
 ## [0.25.0] - 2026-12-04
 
