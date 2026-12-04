@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `orq maint prune`: for every orq project on the machine (registered or named by a lease, never a hand-written list) it runs the `orq worktree prune --force` cleanup and drops `node_modules` and framework caches (`.next`, `.nuxt`, `.turbo`, `.svelte-kit`, `.vite`, `.parcel-cache`, `.pnpm-store`) from gate checkouts idle 30 minutes and preserved gates idle 120 minutes, and the git-ignored ones from worker worktrees whose unit still waits (gating or queued) once T3 shows its threads stopped and nothing changed in it for 30 minutes; the worktree itself stays for the gate, and the next turn sent to that thread starts with the install line (`.orq/cache-pruned.json`). A checkout a process works in or holds a file of, one whose gate may run, or one `.orq/config.json` or an unfinished verification names (as a whole string or a path segment), is left alone; only directories git ignores go; source, receipts and logs stay. `orq maint install` schedules it every 30 minutes.
+
+### Changed
+
+- Finished worktrees go per unit, coordinator or not: the cleanup sweep now runs in every poll, the one `orq pump` runs from the watchdog included, not only inside `orq wait`. While a disk is under its free-space limit the sweep runs every minute and, at most every 5 minutes, gate and worker worktree caches are pruned with shorter idle times, within the same time budget as the sweep.
+- `orq maint install` installs every schedule the kit needs (tmp-churn, disk-clean, prune and the watchdog tick) and runs each through one shim, `~/.t3orq/bin/orq-maint`, which names the current kit and node. After a kit upgrade, running `orq maint install` again is the whole schedule upgrade; `orq watchdog install` uses the same shim. The entries now pass `T3CODE_HOME`.
+- An empty T3 thread list while the ledger records launches is treated as unknown by `orq worktree prune --force`, `orq plan archive` and `orq maint prune`, so a job that reaches the wrong T3 server never forces a removal. Cron lines of the per-machine stopgaps `wt-prune.sh` and `gate-nm-prune.sh` are listed for removal.
+
 ### Fixed
 
 - `orq start release` no longer refuses because an earlier attempt of the same unit is still updating its thread. A thread the ledger already records as a launch (of this unit or any other) can never be the unrecorded start being released, so it no longer blocks.

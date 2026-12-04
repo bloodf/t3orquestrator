@@ -9,7 +9,7 @@ import { readState } from '../lib/ledger.mjs';
 import { run } from '../lib/cli.mjs';
 import { makeProject, unitSpec, sh } from './support/project.mjs';
 import {
-  NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn,
+  NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn, stoppedRows,
 } from './support/cleanup.mjs';
 
 async function orq(p, args, deps = {}) {
@@ -18,7 +18,7 @@ async function orq(p, args, deps = {}) {
   const code = await run(args, {
     stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => err.push(x) }, env: p.env, cwd: p.repo, now: () => NOW,
     deps: {
-      exec: () => ({ code: 0, stdout: '[]', stderr: '' }), readMachine: () => ({ cores: 8, availableMemBytes: 16 * 1024 ** 3, load1: 0 }), ...deps,
+      exec: stoppedRows(p), readMachine: () => ({ cores: 8, availableMemBytes: 16 * 1024 ** 3, load1: 0 }), ...deps,
     },
   });
   return { code, out: out.join(''), err: err.join('') };

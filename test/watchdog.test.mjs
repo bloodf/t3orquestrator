@@ -205,7 +205,7 @@ async function installRun(t, { platform, cron, loaded = () => true, bootstrap = 
   const spawn = (cmd, args, input) => {
     calls.push([cmd, ...args].join(' '));
     if (cmd === 'crontab' && args[0] === '-l') return cron;
-    if (cmd === 'crontab') return { code: 0, stdout: '', stderr: '', input };
+    if (cmd === 'crontab') { calls.push(`crontab input: ${input}`); return { code: 0, stdout: '', stderr: '', input }; }
     if (args[0] === 'print') return { code: loaded() ? 0 : 113, stdout: '', stderr: '' };
     if (args[0] === 'bootstrap') return { code: bootstrap, stdout: '', stderr: bootstrap ? 'Bootstrap failed: 5' : '' };
     return { code: 0, stdout: '', stderr: '' };
@@ -225,6 +225,11 @@ test('watchdog install: creates the log directory, never writes a crontab it cou
   assert.equal(await fresh.go(), 0);
   assert.ok((await fs.stat(path.join(fresh.root, 'home', 'watchdog'))).isDirectory());
   assert.ok(fresh.calls.includes('crontab -'));
+  // the job runs through the shim `orq maint install` also writes, so a kit upgrade never edits the crontab
+  const shim = path.join(fresh.root, 'home', 'bin', 'orq-maint');
+  assert.match(await fs.readFile(shim, 'utf8'), /exec "\$NODE" "\$KIT\/bin\/orq\.mjs" "\$@"/);
+  const written = fresh.calls.find((c) => c.startsWith('crontab input: '));
+  assert.ok(written.includes(`'/bin/sh' '${shim}' watchdog tick`), written);
   const broken = await installRun(t, { platform: 'linux', cron: { code: 1, stdout: '', stderr: 'crontab: cannot open: Permission denied' } });
   assert.equal(await broken.go(), 1);
   assert.ok(!broken.calls.includes('crontab -'));

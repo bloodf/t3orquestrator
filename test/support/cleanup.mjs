@@ -1,5 +1,6 @@
 // Test support (no tests here): ledgers and worktrees for the cleanup tests.
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createGit, defaultExec } from '../../lib/git.mjs';
@@ -29,3 +30,15 @@ export const worktreeOn = (p, name, branch) => {
 export const hasBranch = (p, b) => spawnSync('git', ['rev-parse', '--verify', '-q', `refs/heads/${b}`], { cwd: p.repo }).status === 0;
 export const listed = (p) => sh(p.repo, 'worktree', 'list', '--porcelain');
 
+
+// A fake t3 exec: T3 lists every thread the ledger launched, as stopped. (An empty list while launches are recorded
+// reads as unknown, so nothing would be forced.)
+export const stoppedRows = (p) => () => {
+  let ids = [];
+  try {
+    ids = fsSync.readFileSync(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean)
+      .map((l) => JSON.parse(l)).filter((e) => e.type === 'launched').map((e) => e.threadId);
+  } catch { /* no ledger */ }
+  const rows = ids.map((id) => ({ threadId: id, projectId: 'p', status: 'completed', itemCount: 1, updatedAt: new Date(NOW).toISOString() }));
+  return { code: 0, stdout: JSON.stringify(rows), stderr: '' };
+};
