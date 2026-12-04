@@ -516,6 +516,11 @@ test('rule 2: a gate that could not complete reports why when the gate process l
   assert.equal(twice.events[0].reason, 'gate could not complete: orq: globs must be an array');
 });
 
+test('rule 2: a gate whose dead allocation was reconciled and preserved starts again past the start limit', () => {
+  const recovered = { a: { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved', recovered: true } };
+  assert.deepEqual(types(go([launched('a'), ended('a'), gateStarted('a'), gateStarted('a')], { gates: recovered })), ['gate-start']);
+});
+
 test('rule 6: a final gate that could not complete reports why when the gate process left an error', () => {
   const started = { type: 'gate-started', unit: FINAL, at: 9, attempt: 1, headSha: C, pid: 1 };
   const lost = { [FINAL]: { running: false, result: null, error: 'orq: boom' } };

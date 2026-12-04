@@ -25,6 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `orq config set --machine resourceBudget` refuses `requireEnforcement: true`: no platform can enforce it, so it held every launch forever. A config that already stores it still loads; `status` reports the budget pending.
+- A gate whose processes were killed (a host or T3 server restart) no longer blocks its unit forever with "previous allocation is unresolved". `orq gate-artifacts reconcile <unit>` releases the allocation once its owner and every active reader are provably dead (pid absent, or a different start time or boot id) and records the evidence beside the allocation and in the ledger; `preserve` then moves the checkout to `.orq/preserved-gates`. `orq wait` and `orq pump` do this once per allocation for a gate that hit the guard and start the gate again. Allocation owners now record the boot id, and the allocation lock records its creator; a legacy ownerless lock is reclaimed only after twice the gate timeout with no live process using the checkout.
 
 ### Added
 
