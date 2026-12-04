@@ -80,6 +80,15 @@ test('recordLimit: a refusal that names concurrency with n threads running learn
   assert.equal(recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW).instances.codex.adaptiveLimit, undefined); // not measured
 });
 
+test('a concurrency refusal with no 429 prefix is a limit, and learns one', async () => {
+  const { classifyFailure } = await import('../lib/limits.mjs');
+  for (const said of ['Too many concurrent sessions', 'too many parallel requests', 'maximum number of concurrent sessions reached', 'Concurrency limit reached']) {
+    const limit = classifyFailure(said, NOW, { now: NOW });
+    assert.equal(limit?.kind, 'limit', said);
+    assert.equal(recordLimit(REG, 'codex::gpt-6.1-terra', limit, NOW, { running: 4 }).instances.codex.adaptiveLimit, 3, said);
+  }
+});
+
 test('recordLimit: with one thread running nothing is learned; routing still takes the instance', () => {
   const one = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 1 });
   assert.equal(one.instances.codex.adaptiveLimit, undefined); // a limit of 1 would be its own ceiling
