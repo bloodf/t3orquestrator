@@ -7,7 +7,7 @@ import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  cronLines, install, keepPaths, mergeCrontab, plist, schedule, startCleanup,
+  cronLines, install, keepPaths, mergeCrontab, plist, schedule, shimText, startCleanup,
 } from '../lib/maint.mjs';
 import { writeGateLease, writeLease } from '../lib/leases.mjs';
 
@@ -60,18 +60,22 @@ test('schedule and cron lines: staggered per machine, stable, tmp-churn hourly a
   assert.ok(new Set(hosts).size > 1, String(hosts));
   const s = schedule('host-a');
   assert.equal(s.disk, (s.churn + 30) % 60);
-  const [churn, disk] = cronLines({ host: 'host-a', kit: '/k/maint/', env: { PATH: '/usr/bin:/bin', T3ORQ_HOME: "/h/it's" } });
-  assert.equal(churn, `${s.churn} * * * * PATH='/usr/bin:/bin' T3ORQ_HOME='/h/it'\\''s' /bin/sh '/k/maint/tmp-churn.sh' >/dev/null 2>&1 # orq-maint tmp-churn`);
-  assert.match(disk, new RegExp(`^${s.disk} ${s.diskHour},${s.diskHour + 6},${s.diskHour + 12},${s.diskHour + 18} \\* \\* \\* .*disk-clean\\.sh' .*# orq-maint disk-clean$`));
+  const [churn, disk, prune] = cronLines({
+    host: 'host-a', shim: '/h/bin/orq-maint', env: { PATH: '/usr/bin:/bin', T3ORQ_HOME: "/h/it's" }, log: '/h/maint.log',
+  });
+  assert.equal(churn, `${s.churn} * * * * PATH='/usr/bin:/bin' T3ORQ_HOME='/h/it'\\''s' /bin/sh '/h/bin/orq-maint' tmp-churn >/dev/null 2>&1 # orq-maint tmp-churn`);
+  assert.match(disk, new RegExp(`^${s.disk} ${s.diskHour},${s.diskHour + 6},${s.diskHour + 12},${s.diskHour + 18} \\* \\* \\* .*orq-maint' disk-clean .*# orq-maint disk-clean$`));
+  assert.equal(prune, `${s.prune.join(',')} * * * * PATH='/usr/bin:/bin' T3ORQ_HOME='/h/it'\\''s' /bin/sh '/h/bin/orq-maint' maint prune >>'/h/maint.log' 2>&1 # orq-maint prune`);
+  assert.equal(Math.abs(s.prune[1] - s.prune[0]), 30);
 });
 
 test('mergeCrontab is idempotent, replaces only orq-maint lines, and lists other cleanup lines without touching them', () => {
-  const lines = cronLines({ host: 'h', kit: '/k/maint/' });
-  const current = ['MAILTO=""', '*/10 * * * * /h/reenable.sh', '23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh', '# 5 * * * * disk-clean.sh (commented)', '7 * * * * /bin/sh /old/kit/maint/tmp-churn.sh # orq-maint tmp-churn', ''].join('\n');
+  const lines = cronLines({ host: 'h', shim: '/h/bin/orq-maint' });
+  const current = ['MAILTO=""', '*/10 * * * * /h/reenable.sh', '23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh', '# 5 * * * * disk-clean.sh (commented)', '7 * * * * /bin/sh /old/kit/maint/tmp-churn.sh # orq-maint tmp-churn', '*/30 * * * * /h/bin/wt-prune.sh', '*/15 * * * * /h/bin/gate-nm-prune.sh', ''].join('\n');
   const once = mergeCrontab(current, lines);
   assert.equal(once.replaced, 1);
-  assert.deepEqual(once.legacy, ['23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh']);
-  assert.deepEqual(once.text.trimEnd().split('\n'), ['MAILTO=""', '*/10 * * * * /h/reenable.sh', '23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh', '# 5 * * * * disk-clean.sh (commented)', ...lines]);
+  assert.deepEqual(once.legacy, ['23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh', '*/30 * * * * /h/bin/wt-prune.sh', '*/15 * * * * /h/bin/gate-nm-prune.sh']);
+  assert.deepEqual(once.text.trimEnd().split('\n'), ['MAILTO=""', '*/10 * * * * /h/reenable.sh', '23 * * * * /h/.t3orq/maint/tmp-churn.sh', '0 3 * * * /opt/other/disk-clean.sh', '# 5 * * * * disk-clean.sh (commented)', '*/30 * * * * /h/bin/wt-prune.sh', '*/15 * * * * /h/bin/gate-nm-prune.sh', ...lines]);
   const twice = mergeCrontab(once.text, lines);
   assert.equal(twice.text, once.text);
   assert.equal(mergeCrontab('', lines).text, `${lines.join('\n')}\n`);
@@ -80,15 +84,20 @@ test('mergeCrontab is idempotent, replaces only orq-maint lines, and lists other
 test('plist: calendar times only, never RunAtLoad, low priority I/O, escaped values', () => {
   const s = schedule('mac');
   const p = plist({
-    name: 'disk-clean', host: 'mac', kit: '/k/maint/', env: { PATH: '/usr/bin:/bin', T3ORQ_HOME: '/h/a&b' },
+    name: 'disk-clean', host: 'mac', shim: '/h/bin/orq-maint', env: { PATH: '/usr/bin:/bin', T3ORQ_HOME: '/h/a&b' },
   });
+  assert.match(p, /<array><string>\/bin\/sh<\/string><string>\/h\/bin\/orq-maint<\/string><string>disk-clean<\/string><\/array>/);
+  const pr = plist({ name: 'prune', host: 'mac', shim: '/s', log: '/h/maint.log' });
+  assert.match(pr, /<string>maint<\/string><string>prune<\/string>/);
+  assert.equal(pr.match(/<key>Minute<\/key>/g).length, 2);
+  assert.match(pr, /<key>StandardOutPath<\/key><string>\/h\/maint\.log<\/string>/);
   assert.match(p, /<key>Label<\/key><string>com\.t3orq\.disk-clean<\/string>/);
   assert.match(p, /<key>RunAtLoad<\/key><false\/>/);
   assert.doesNotMatch(p, /<key>RunAtLoad<\/key><true/);
   assert.match(p, /<key>LowPriorityIO<\/key><true\/>/);
   assert.match(p, /\/h\/a&amp;b/);
   assert.equal(p.match(/<key>Hour<\/key>/g).length, 4);
-  assert.match(plist({ name: 'tmp-churn', host: 'mac', kit: '/k/maint/' }), new RegExp(`<array><dict><key>Minute</key><integer>${s.churn}</integer></dict></array>`));
+  assert.match(plist({ name: 'tmp-churn', host: 'mac', shim: '/s' }), new RegExp(`<array><dict><key>Minute</key><integer>${s.churn}</integer></dict></array>`));
 });
 
 test('install: launchd on macOS (bootout then bootstrap, same labels as before), crontab on Linux, dry run changes nothing', (t) => {
@@ -98,24 +107,29 @@ test('install: launchd on macOS (bootout then bootstrap, same labels as before),
   const calls = [];
   const exec = (cmd, args, opts) => { calls.push([cmd, ...args, opts?.input ?? '']); return { code: cmd === 'crontab' && args[0] === '-l' ? 0 : 0, stdout: cmd === 'crontab' ? '5 * * * * other\n' : '', stderr: '' }; };
   const mac = install({
-    platform: 'darwin', host: 'mac', env, exec, home, uid: 501,
+    platform: 'darwin', host: 'mac', env, exec, home, uid: 501, kit: '/k', node: '/n/node',
   });
-  assert.equal(mac.length, 2);
+  assert.equal(mac.length, 4);
+  assert.equal(mac[0], `wrote ${path.join(home, 'orq', 'bin', 'orq-maint')} (kit /k)`);
+  assert.equal(fs.readFileSync(path.join(home, 'orq', 'bin', 'orq-maint'), 'utf8'), shimText({ kit: '/k', node: '/n/node' }));
   assert.ok(fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'com.t3orq.disk-clean.plist')));
+  assert.ok(fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'com.t3orq.prune.plist')));
   assert.deepEqual(calls.map((c) => c.slice(0, 3)), [['launchctl', 'bootout', 'gui/501/com.t3orq.tmp-churn'], ['launchctl', 'bootstrap', 'gui/501'],
-    ['launchctl', 'bootout', 'gui/501/com.t3orq.disk-clean'], ['launchctl', 'bootstrap', 'gui/501']]);
+    ['launchctl', 'bootout', 'gui/501/com.t3orq.disk-clean'], ['launchctl', 'bootstrap', 'gui/501'],
+    ['launchctl', 'bootout', 'gui/501/com.t3orq.prune'], ['launchctl', 'bootstrap', 'gui/501']]);
   calls.length = 0;
   const linux = install({
     platform: 'linux', host: 'storm', env, exec,
   });
-  assert.match(linux[0], /installed cron entries \(0 earlier orq-maint lines replaced\)/);
+  assert.match(linux[1], /installed cron entries \(0 earlier orq-maint lines replaced\)/);
   assert.equal(calls[1][0], 'crontab');
-  assert.match(calls[1][2], /^5 \* \* \* \* other\n.*tmp-churn.*\n.*disk-clean/s);
+  assert.match(calls[1][2], /^5 \* \* \* \* other\n.*tmp-churn.*\n.*disk-clean.*\n.*maint prune/s);
   calls.length = 0;
   const dry = install({
     platform: 'linux', host: 'storm', env, exec, dryRun: true,
   });
-  assert.equal(dry[0], 'would install crontab:');
+  assert.match(dry[0], /^would write .*orq-maint/);
+  assert.equal(dry[1], 'would install crontab:');
   assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['crontab', '-l']]); // read only
   assert.throws(() => install({ platform: 'win32', env, exec }), /not supported/);
   const broken = (cmd, args) => (args[0] === '-l' ? { code: 1, stdout: '', stderr: 'crontab: permission denied' } : assert.fail('must not write'));

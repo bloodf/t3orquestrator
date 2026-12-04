@@ -87,6 +87,14 @@ test('pump: a free lock gets exactly one poll that launches, and no judgment: th
   await withLock(runnerLockPath(p.repo), async () => {}, { timeoutMs: 0 });
 });
 
+test('pump: its poll runs the worktree cleanup, so finished worktrees go without a coordinator in orq wait', async (t) => {
+  const { p, t3 } = await setup(t);
+  assert.equal(fsSync.existsSync(path.join(p.repo, '.orq', 'cleanup.json')), false);
+  const r = await pump(p, t3);
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.ok(fsSync.existsSync(path.join(p.repo, '.orq', 'cleanup.json'))); // the sweep ran in the pump's poll
+});
+
 test('pump: a project without a plan is skipped silently', async (t) => {
   const { p, t3 } = await setup(t);
   await fs.rm(path.join(p.repo, '.orq', 'plan.json'));

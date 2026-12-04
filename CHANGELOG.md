@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `orq maint prune`: for every orq project on the machine (registered or named by a lease, never a hand-written list) it runs the `orq worktree prune --force` cleanup and drops `node_modules` and framework caches (`.next`, `.nuxt`, `.turbo`, `.svelte-kit`, `.vite`, `.parcel-cache`, `.pnpm-store`) from gate checkouts idle 30 minutes and preserved gates idle 120 minutes. A checkout a process works in or holds a file of, or one `.orq/config.json` or an unfinished verification names, is left alone; source, receipts and logs stay. `orq maint install` schedules it every 30 minutes.
+
+### Changed
+
+- Finished worktrees go per unit, coordinator or not: the cleanup sweep now runs in every poll, the one `orq pump` runs from the watchdog included, not only inside `orq wait`. While a disk is under its free-space limit the sweep runs every minute and idle gate caches are pruned at 15 and 30 minutes.
+- `orq maint install` installs every schedule the kit needs (tmp-churn, disk-clean, prune and the watchdog tick) and runs each through one shim, `~/.t3orq/bin/orq-maint`, which names the current kit and node. After a kit upgrade, running `orq maint install` again is the whole schedule upgrade; `orq watchdog install` uses the same shim. Cron lines of the per-machine stopgaps `wt-prune.sh` and `gate-nm-prune.sh` are listed for removal.
+
 ### Fixed
 
 - `orq start release` no longer refuses because an earlier attempt of the same unit is still updating its thread. A thread the ledger already records as a launch (of this unit or any other) can never be the unrecorded start being released, so it no longer blocks.

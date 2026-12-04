@@ -7,6 +7,7 @@ import { sweepIfDue, SWEEP_MINUTES } from '../lib/sweep.mjs';
 import { writeLease } from '../lib/leases.mjs';
 import { readState } from '../lib/ledger.mjs';
 import { run } from '../lib/cli.mjs';
+import { registerProject } from '../lib/claims.mjs';
 import { makeProject, unitSpec, sh } from './support/project.mjs';
 
 import {
@@ -189,6 +190,11 @@ test('sweepIfDue: runs on the first poll, then only when a unit ended, a head sh
   assert.equal(await swept(NOW + 120_000), true); // integrated
   assert.equal(await swept(NOW + 180_000), false);
   assert.equal(await swept(NOW + 120_000 + SWEEP_MINUTES * 60_000), true);
+  // a disk that holds new work: every minute
+  const tight = async (now) => (await sweepIfDue(fxOf(p, now), await readState(p.repo), null, { tight: true })) !== null;
+  const last = NOW + 120_000 + SWEEP_MINUTES * 60_000;
+  assert.equal(await tight(last + 30_000), false);
+  assert.equal(await tight(last + 60_000), true);
 });
 
 // `orq worktree prune --force` and `orq wait`, run as the CLI
@@ -265,4 +271,25 @@ test('archive: when T3 cannot be read, the cleanup removes nothing by force', as
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /note: kept worktree .*old: /);
   assert.equal(await exists(path.join(dirty, 'notes.txt')), true);
+});
+
+test('maint prune: every registered project gets the worktree cleanup and the gate cache prune; nothing names a project by hand', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await registerProject(p.env, p.repo, 'local/repo');
+  const done = worktreeOn(p, 'a1', 'orq/p/a-a1');
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
+  const gate = orqDir(p, 'gate', 'a.gate-1-1');
+  await fs.mkdir(path.join(gate, 'node_modules', 'dep'), { recursive: true });
+  await fs.writeFile(path.join(gate, 'receipt.json'), '{}');
+  const old = new Date(NOW - 3 * 60 * 60_000);
+  for (const f of [path.join(gate, 'node_modules', 'dep'), path.join(gate, 'node_modules'), path.join(gate, 'receipt.json'), gate]) await fs.utimes(f, old, old);
+  const dry = await orq(p, ['maint', 'prune', '--dry-run']);
+  assert.equal(dry.out, `${new Date(NOW).toISOString()} maint prune would prune ${p.repo}\n`);
+  const r = await orq(p, ['maint', 'prune'], { heldOrqPaths: () => [] });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, new RegExp(`maint prune ${p.repo}: removed 1 worker worktrees`));
+  assert.match(r.out, /removed 1 dependency and cache directories in 1 idle gate checkouts/);
+  assert.equal(await exists(done), false);
+  assert.equal(await exists(path.join(gate, 'node_modules')), false);
+  assert.equal(await exists(path.join(gate, 'receipt.json')), true);
 });

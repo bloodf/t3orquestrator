@@ -225,6 +225,10 @@ test('watchdog install: creates the log directory, never writes a crontab it cou
   assert.equal(await fresh.go(), 0);
   assert.ok((await fs.stat(path.join(fresh.root, 'home', 'watchdog'))).isDirectory());
   assert.ok(fresh.calls.includes('crontab -'));
+  // the job runs through the shim `orq maint install` also writes, so a kit upgrade never edits the crontab
+  const shim = path.join(fresh.root, 'home', 'bin', 'orq-maint');
+  assert.match(await fs.readFile(shim, 'utf8'), /exec "\$NODE" "\$KIT\/bin\/orq\.mjs" "\$@"/);
+  assert.match(fresh.out.join(''), /'\/bin\/sh' '[^']*orq-maint' watchdog tick|crontab line set/);
   const broken = await installRun(t, { platform: 'linux', cron: { code: 1, stdout: '', stderr: 'crontab: cannot open: Permission denied' } });
   assert.equal(await broken.go(), 1);
   assert.ok(!broken.calls.includes('crontab -'));

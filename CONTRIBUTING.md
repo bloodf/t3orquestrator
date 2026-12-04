@@ -31,6 +31,10 @@ Conventional commits: `feat|fix|refactor|docs|test|chore(scope): description`.
 3. Tag the release commit `vX.Y.Z` and push the tag. `orq update` moves kits to the highest `v*` tag.
 4. In the next commit, set the commit SHA in the stub to the full SHA of the tagged commit. The stub is in both `BOOTSTRAP.md` and `README.md`, and the two must stay byte-identical (`test/playbook.test.mjs` checks this). The stub always points at the latest tagged commit, never at `main`.
 
+### Upgrading a machine
+
+After the kit on a machine moves to a new release (`orq update`, or a checkout of the tag), run `orq maint install` once. It rewrites the shim `~/.t3orq/bin/orq-maint` that every schedule runs (tmp-churn, disk-clean, prune and the watchdog tick) to point at the current kit, and replaces the schedules in place. No cron or launchd entry is edited by hand. Per-machine cleanup scripts that ran `orq worktree prune --force` or removed `node_modules` from gate checkouts are no longer needed: `orq maint install` lists any such cron line it finds in a `note:` line, to remove by hand.
+
 ## Welcome
 
 Bug reports with a reproduction, fixes with a failing test, documentation corrections, and portability fixes for other platforms. Please open an issue before starting large changes.
