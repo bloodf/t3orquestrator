@@ -71,6 +71,15 @@ test('recordLimit: the time of the refusal is kept with the hold, so a later usa
   assert.equal(recordLimit(REG, 'ag::gemini-4-argon', { kind: 'auth', until: NOW + H }, NOW).instances.ag.limitAt, NOW);
 });
 
+test('recordLimit: a refusal with n threads running limits the instance to n - 1 (at least 1) until the refusal ends', () => {
+  const r = recordLimit(REG, 'codex::gpt-6.1-terra', { kind: 'limit', until: NOW + H }, NOW, { running: 4 });
+  assert.deepEqual([r.instances.codex.adaptiveLimit, r.instances.codex.adaptiveLimitUntil], [3, NOW + H]);
+  assert.equal(r.instances.codex.limit, 2); // the user's limit is kept, and wins in routing (route.mjs limitOf)
+  const one = recordLimit(REG, 'ag::gemini-3.8-flash', { kind: 'capacity', until: NOW + H }, NOW, { running: 1 });
+  assert.equal(one.instances.ag.adaptiveLimit, 1);
+  assert.equal(recordLimit(REG, 'ag::gemini-4-argon', { kind: 'limit', until: NOW + H }, NOW).instances.ag.adaptiveLimit, undefined); // not measured
+});
+
 const withUsageOn = (id, usage) => ({ ...REG, instances: { ...REG.instances, [id]: { ...REG.instances[id], usage } } });
 const reading = (windows, over = {}) => ({ checkedAt: NOW, down: false, stale: false, windows, ...over });
 

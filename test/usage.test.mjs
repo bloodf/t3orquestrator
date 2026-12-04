@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
-import { instanceUsage, withUsage } from '../lib/usage.mjs';
+import { DEFAULT_THRESHOLD, instanceUsage, withUsage } from '../lib/usage.mjs';
 import { applyUsage, readUsage } from '../lib/usage-source.mjs';
 import { exhausted } from '../lib/usage.mjs';
 import { usageLine } from '../lib/providers.mjs';
@@ -107,6 +107,10 @@ test('withUsage: at the threshold a model cools until the reset; two full window
   assert.equal(v.models['cx::gpt-x'].headroom, 0.6);
   assert.equal(REG.models['codex::gpt-x'].cooldownUntil, null); // input untouched (frozen)
   assert.equal(withUsage(REG, { cx: usage([w('p', 89)]) }, { now: NOW }).models['cx::gpt-x'].cooldownUntil, null);
+  // the default threshold is real exhaustion: 99% used still runs; a configured threshold still applies
+  assert.equal(DEFAULT_THRESHOLD, 100);
+  assert.equal(withUsage(REG, { cx: usage([w('p', 99)]) }, { now: NOW }).models['cx::gpt-x'].cooldownUntil, null);
+  assert.equal(withUsage(REG, { cx: usage([w('p', 95)]) }, { now: NOW, thresholds: { '^cx$': 90 } }).models['cx::gpt-x'].cooldownUntil, NOW + H);
   assert.equal(withUsage(REG, { cx: usage([w('p', 50)]) }, { now: NOW, threshold: 50 }).models['cx::gpt-x'].cooldownUntil, NOW + H);
   // full with no reset time: wait for the next reading
   assert.ok(withUsage(REG, { cx: usage([w('p', 100, null)]) }, { now: NOW }).models['cx::gpt-x'].cooldownUntil > NOW);
@@ -128,8 +132,10 @@ test('withUsage: antigravity windows apply to their model family, 3p to claude a
   assert.equal(v.models['ag::gemini-3-pro'].cooldownUntil, Date.parse('2026-11-20T23:44:18.000Z'));
   assert.equal(v.models['ag::claude-sonnet'].cooldownUntil, null);
   assert.equal(v.models['ag::gpt-oss'].headroom, 1);
-  const all = withUsage(REG, { ag: instanceUsage(cache('antigravity'), NOW) }, { now: NOW });
+  const all = withUsage(REG, { ag: instanceUsage(cache('antigravity'), NOW) }, { now: NOW, threshold: 90 });
   assert.equal(all.models['ag::claude-sonnet'].cooldownUntil, Date.parse('2026-11-21T19:06:39.000Z')); // 3p-weekly 99.6%
+  // by default only a used-up window waits: 99.6% still runs
+  assert.equal(withUsage(REG, { ag: instanceUsage(cache('antigravity'), NOW) }, { now: NOW }).models['ag::claude-sonnet'].cooldownUntil, null);
   assert.equal(all.models['ag::gemini-3-pro'].cooldownUntil, Date.parse('2026-11-20T23:44:13.000Z')); // latest full gemini window
   // gemini-<x>-… binds only the models whose slug has <x>: argon full alone leaves gemini-3-flash free
   const argon = withUsage(REG, { ag: usage([w('gemini-argon-wtu-weekly', 100), w('gemini-weekly', 20), w('gemini-5h', 0)]) }, { now: NOW });
@@ -213,7 +219,7 @@ test('withUsage: a down instance cools until the next reading; a stale one is un
 
 test('route skips the exhausted model, retries at its reset, and prefers the most headroom', () => {
   const go = (u) => route({ registry: withUsage(REG, u, { now: NOW }), rules, job: 'implement', now: NOW });
-  const r = go({ codex: usage([w('p', 30)]), cx: usage([w('p', 80)]), ag: usage([w('gemini-weekly', 100), w('3p-weekly', 90, NOW + 2 * H)]) });
+  const r = go({ codex: usage([w('p', 30)]), cx: usage([w('p', 80)]), ag: usage([w('gemini-weekly', 100), w('3p-weekly', 100, NOW + 2 * H)]) });
   assert.deepEqual(r.candidates.map((c) => c.key), ['codex::gpt-x', 'cx::gpt-x']);
   assert.equal(r.candidates[0].headroom, 0.7);
   const none = go({ codex: usage([w('p', 100)]), cx: usage([], { down: true }), ag: usage([w('gemini-weekly', 100), w('3p-weekly', 100)]) });

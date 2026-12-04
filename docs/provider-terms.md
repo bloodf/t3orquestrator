@@ -25,4 +25,4 @@ orq instance disable <id>
 
 A disabled instance shows as `off-user`. It takes no automated work, and `orq sync` never re-enables it. You can still use it by hand in T3. `orq instance enable <id>` reverses it.
 
-You can also lower `perInstanceLimit` (`orq config set --machine perInstanceLimit 1`) to cap how many threads run on any one instance at once.
+You can also set `perInstanceLimit` (`orq config set --machine perInstanceLimit 1`) to cap how many threads run on any one instance at once; by default there is none beyond what the provider itself refuses.

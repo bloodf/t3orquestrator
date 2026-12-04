@@ -104,3 +104,34 @@ test('preferInstances: after a failure the unit moves to the preferred sibling i
   assert.deepEqual(go({}), ['claude::sonnet', 'codex-2::sol', 'codex::sol']); // no preference: another family first, as before
   assert.deepEqual(go({ preferInstances: ['^codex(-[0-9]+)?$'] }), ['codex-2::sol', 'claude::sonnet', 'codex::sol']);
 });
+
+test('a Codex refusal read from T3\'s log limits its instance to one below what ran, until the refusal\'s reset', async () => {
+  const { providerFailure } = await import('../lib/tick-util.mjs');
+  const { limit } = observeThreads(fx([], REFUSAL), plan, state, [failed])['mcp:t1'];
+  assert.equal(limit.kind, 'limit');
+  const models = [mod('codex', 'sol', 'openai'), mod('claude', 'sonnet', 'anthropic')];
+  const registry = { version: 1, instances: { codex: { ...inst, limit: null }, claude: { ...inst, limit: null } }, models: Object.fromEntries(models) };
+  const lease = (threadId, instance) => ({ threadId, instance, project: '/p', unit: threadId, blocked: false });
+  const t = {
+    now: NOW, st: state, plan, registry, events: [], actions: [], slots: 0, threads: {},
+    leases: [lease('mcp:t1', 'codex'), lease('mcp:t2', 'codex'), lease('mcp:t3', 'codex'), lease('mcp:t4', 'claude')],
+  };
+  providerFailure(t, 'u', { ...state.units.u, key: 'codex::sol', threadId: 'mcp:t1' }, 'failed', limit);
+  assert.deepEqual([t.registry.instances.codex.adaptiveLimit, t.registry.instances.codex.adaptiveLimitUntil], [2, limit.until]);
+  assert.equal(t.registry.instances.claude.adaptiveLimit, undefined);
+  assert.equal(t.actions.find((a) => a.type === 'record-limit').running, 3); // persisted by effects.mjs the same way
+  const pick = (running, now) => route({
+    registry: t.registry, rules, job: 'implement', now, running,
+  }).candidates.map((c) => c.key);
+  // the hold lifted early (a usage reading showed room, usage.mjs): only the adaptive limit is left
+  const free = {
+    ...t.registry,
+    instances: { ...t.registry.instances, codex: { ...t.registry.instances.codex, cooldownUntil: null } },
+    models: { ...t.registry.models, 'codex::sol': { ...t.registry.models['codex::sol'], cooldownUntil: null } },
+  };
+  const pickFree = (running, now) => route({ registry: free, rules, job: 'implement', now, running }).candidates.map((c) => c.key);
+  assert.ok(!pickFree({ codex: 2 }, NOW).includes('codex::sol')); // at the limit the refusal showed
+  assert.ok(pickFree({ codex: 1 }, NOW).includes('codex::sol'));
+  assert.ok(pickFree({ codex: 2 }, limit.until).includes('codex::sol')); // the hold ended: no limit again
+  assert.ok(!pick({}, NOW).includes('codex::sol')); // and the refused model itself cools until the reset
+});

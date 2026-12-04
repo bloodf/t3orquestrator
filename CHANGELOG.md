@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Author concurrency follows the machine and the providers instead of constants. The machine cap is the active leases plus available memory / 2 GiB, recomputed on every `orq wait` poll, with no upper clamp of 8 and no load penalty; an explicit `cap` still overrides. The override note is gone.
+- `perInstanceLimit` has no default. A limit or capacity refusal while `n` threads run on an instance limits it to `n - 1` (at least 1) until the refusal's hold ends (Codex refusals read from T3's provider log included). A user-set limit always wins. A wanted tier merely at such a limit no longer blocks a lower-tier fallback on another instance.
+- `usageThreshold` defaults to 100: a model waits only for a used-up window. Configured `usageThreshold`/`usageThresholds` still apply.
+- An unrecognised failure cools only the model, never its instance, and backoff stops at 30 minutes (was 5 hours). Limit and sign-out refusals still cool the instance.
+
+### Fixed
+
+- `resourceBudget.requireEnforcement: true` is refused as config: no platform can enforce it, so it held every launch forever.
+
 ### Added
 
 - Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.

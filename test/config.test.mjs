@@ -13,8 +13,8 @@ async function tmpFile(content) {
 }
 
 test('machine config: defaults and values', async () => {
-  assert.deepEqual(await loadMachineConfig(await tmpFile()), { perInstanceLimit: 2 });
-  assert.deepEqual(await loadMachineConfig(await tmpFile('{"cap":3}')), { cap: 3, perInstanceLimit: 2 });
+  assert.deepEqual(await loadMachineConfig(await tmpFile()), {});
+  assert.deepEqual(await loadMachineConfig(await tmpFile('{"cap":3}')), { cap: 3 });
 });
 
 test('machine config: invalid values name the file', async () => {

@@ -157,18 +157,17 @@ test('side-thread success keeps intent until its caller records the operation', 
 });
 
 test('worker launch confirms its claim; uncertain launch failure retains it; unqualified profile never starts', async (t) => {
-  for (const outcome of ['success', 'uncertain', 'unqualified', 'enforcement']) {
+  for (const outcome of ['success', 'uncertain', 'unqualified']) {
     const p = await makeProject(t, [unitSpec('a')]);
     const c = config();
     if (outcome === 'unqualified') c.profiles.worker = { qualified: false };
-    if (outcome === 'enforcement') c.requireEnforcement = true;
     await fs.writeFile(path.join(p.home, 'config.json'), JSON.stringify({ resourceBudget: c }));
     let starts = 0;
     const fx = { cwd: p.repo, env: p.env, now: () => 1, resourceBudgetDeps: { capacity }, git: createGit({ exec: defaultExec }), t3: { startThread: () => { starts++; if (outcome === 'uncertain') throw new Error('connection lost'); return { threadId: 'worker-thread' }; } } };
     const result = await launchUnit(fx, { unit: 'a', attempt: 1, instance: 'pa', model: 'm2', key: 'pa::m2', tier: 2, job: 'implement' }, { plan: { units: [unitSpec('a')] }, config: { base: 'main' }, cap: 8 });
     const claims = await listResourceClaims(p.env);
-    if (outcome === 'unqualified' || outcome === 'enforcement') {
-      assert.match(result.skipped, outcome === 'enforcement' ? /RESOURCE_BUDGET_PENDING.*enforcement-unsupported/ : /RESOURCE_BUDGET_PENDING.*profile-unqualified:worker/);
+    if (outcome === 'unqualified') {
+      assert.match(result.skipped, /RESOURCE_BUDGET_PENDING.*profile-unqualified:worker/);
       assert.equal(starts, 0);
       assert.deepEqual(claims, []);
     } else if (outcome === 'uncertain') {
@@ -184,17 +183,19 @@ test('worker launch confirms its claim; uncertain launch failure retains it; unq
 });
 
 
-test('enforcement requirements cannot pass with cooperative claims or injected capabilities', async (t) => {
+test('enforcement requirements are refused as config: no platform can ever meet them', async (t) => {
+  const c = { ...config(), requireEnforcement: true };
+  assert.match(resourceBudgetError(c), /requireEnforcement: true can never be met/);
+  assert.throws(() => setConfigValue({}, 'resourceBudget', JSON.stringify(c), 'machine'), /requireEnforcement: true can never be met/);
+  assert.equal(resourceBudgetError({ ...config(), requireEnforcement: false }), null);
   for (const platform of ['linux', 'darwin', 'win32']) {
-    const c = { ...config(), requireEnforcement: true };
     const s = await setup(t, c);
     let probes = 0;
     const deps = { platform, enforced: true, execution: { enforced: true }, capacity: (p) => { probes++; return capacity(p); } };
     const status = resourceBudgetStatus(c, 'worker', platform);
     assert.equal(status.state, 'pending');
-    assert.equal(status.enforced, false);
-    assert.match(status.reason, new RegExp(`enforcement-unsupported:${platform}`));
-    await assert.rejects(s.claim('enforced', deps), /RESOURCE_BUDGET_PENDING.*enforcement-unsupported/);
+    assert.match(status.reason, /can never be met/);
+    await assert.rejects(s.claim('enforced', deps), /RESOURCE_BUDGET_PENDING.*can never be met/);
     assert.equal(probes, 0);
     assert.deepEqual(await listResourceClaims(s.env), []);
   }

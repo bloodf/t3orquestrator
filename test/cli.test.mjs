@@ -29,7 +29,7 @@ async function invoke(args, extra = {}) {
 test('probe prints summary line and reasons', async () => {
   const r = await invoke(['probe']);
   assert.equal(r.code, 0);
-  assert.equal(r.out, 'cap=5 cores=10 mem_gb=12.3 load1=2.10 reasons="cpu: 10 cores allow 5"\n');
+  assert.equal(r.out, 'cap=6 cores=10 mem_gb=12.3 load1=2.10 reasons="mem: 0 running + available memory allows 6 more"\n');
   assert.equal(r.err, '');
 });
 
@@ -37,7 +37,7 @@ test('probe --json prints one JSON object', async () => {
   const r = await invoke(['probe', '--json']);
   assert.equal(r.code, 0);
   const obj = JSON.parse(r.out);
-  assert.equal(obj.cap, 5);
+  assert.equal(obj.cap, 6);
   assert.equal(obj.cores, 10);
   assert.ok(Array.isArray(obj.reasons));
   assert.equal(r.out.trim().split('\n').length, 1);
@@ -67,7 +67,7 @@ test('probe rejects unknown flags with exit 2', async () => {
 
 test('probe includes machine notes in reasons', async () => {
   const r = await invoke(['probe'], { readMachine: () => ({ ...machine(), notes: ['mem: fallback to os.freemem (x)'] }) });
-  assert.match(r.out, /reasons="cpu: 10 cores allow 5; mem: fallback to os\.freemem \(x\)"/);
+  assert.match(r.out, /reasons="mem: 0 running \+ available memory allows \d+ more; mem: fallback to os\.freemem \(x\)"/);
 });
 
 test('help, --help and no args list commands', async () => {
