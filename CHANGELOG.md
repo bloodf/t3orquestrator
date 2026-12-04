@@ -3,6 +3,17 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Install once, hard-linked, for npm projects: when `checks.setup` is nothing but npm installs (`npm ci`, `npm install`, `npm --prefix <dir> ci`, `cd <dir>`, joined by `&&`), the first gate for a set of install inputs publishes its `node_modules` into the project's install store `.orq/deps/<key>/` as hard links, and every later gate with the same key, and every worker worktree on such a commit whose unit cannot change dependencies, gets hard links to those files instead of a full install. The key hashes the `package.json`, `package-lock.json`, `npm-shrinkwrap.json` and `.npmrc` files, the setup command, `NODE_ENV`, node and npm versions, platform and arch. Stored files are read-only, so a step that rewrites one in place fails instead of corrupting the store; as root the store is never used. On a hit the install directories' own lifecycle scripts (`postinstall: nuxt prepare` and the like) run again on their own, and when they fail the gate installs in full. `orq maint prune` removes an entry past the newest 4 that no checkout links. `depCache false` turns it off. On a sample Nuxt project (740 packages, 24k files, 361 MB of `node_modules`), five gate checkouts took 1.79 GiB as full installs and 0.36 GiB with the store, 80% less; each further checkout costs only its directory entries (`scripts/bench-dep-store.mjs` measures it on any install).
+- Machine config `gatingCap`: when the units of every project on the machine waiting in `gating` with their author worktree still on disk reach it, no new author starts until gates drain; feedback, gates and integration go on. Unset, it is one per 4 GiB free on the project's filesystem, at least 4.
+
+### Changed
+
+- A review covers the units it reviews, not the whole plan. `orq review start` reviews the integrated units no running or completed review covers yet, routes each review only around the families of those units' authors, and when no model is outside all of them splits the units into batches (same author families together) that each have a reviewer, starting one review per batch with its units named in the order. A unit no model can review is named in `none blocked=family units=<ids> …`. `orq route --job review` and a plan unit of job `review` (around its dependencies) follow the same scope. A review is still never on an author's family.
+
 ## [0.25.2] - 2026-12-04
 
 ### Added

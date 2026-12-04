@@ -642,6 +642,26 @@ test('install cache: a hit skips setup, a miss runs setup and publishes, a faile
   assert.deepEqual(broken.seen, [['restore', c.workDir]]);
 });
 
+test('install store: a hit runs the setup\'s own lifecycle scripts; when they fail, the store copy goes and setup installs', async () => {
+  const store = (replay) => {
+    const seen = [];
+    return {
+      seen, key: 'e'.repeat(64), replay, restore: () => { seen.push('restore'); return true; }, discard: () => seen.push('discard'), publish: () => { seen.push('publish'); return true; },
+    };
+  };
+  const ok = store('npm run --ignore-scripts postinstall');
+  const a = await gate({ checks: { setup: 'npm ci', unit: 'chk' }, depCache: ok });
+  assert.equal(a.verdict, 'pass');
+  assert.deepEqual(a.calls.map((c) => c.command), ['npm run --ignore-scripts postinstall', 'ev', 'chk']);
+  assert.deepEqual(a.steps.slice(0, 2).map((s) => [s.name, s.cached ?? false]), [['setup (scripts)', false], ['setup', true]]);
+  assert.deepEqual(ok.seen, ['restore']);
+  const bad = store('npm run --ignore-scripts postinstall');
+  const b = await gate({ checks: { setup: 'npm ci', unit: 'chk' }, depCache: bad, script: { 'npm run --ignore-scripts postinstall': [{ code: 1, output: 'EACCES' }] } });
+  assert.equal(b.verdict, 'pass');
+  assert.deepEqual(b.calls.map((c) => c.command), ['npm run --ignore-scripts postinstall', 'npm ci', 'ev', 'chk']);
+  assert.deepEqual(bad.seen, ['restore', 'discard', 'publish']);
+});
+
 test('defaultRun bounds newline-free tails and preserves the full log and exact exit', { timeout: 10000 }, async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-long-line-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
