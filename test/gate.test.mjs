@@ -646,7 +646,7 @@ test('install store: a hit runs the setup\'s own lifecycle scripts; when they fa
   const store = (replay) => {
     const seen = [];
     return {
-      seen, key: 'e'.repeat(64), replay, restore: () => { seen.push('restore'); return true; }, discard: () => seen.push('discard'), publish: () => { seen.push('publish'); return true; },
+      seen, key: 'e'.repeat(64), replay, afterChecks: true, restore: () => { seen.push('restore'); return true; }, discard: () => seen.push('discard'), publish: () => { seen.push('publish'); return true; },
     };
   };
   const ok = store('npm run --ignore-scripts postinstall');
@@ -659,7 +659,12 @@ test('install store: a hit runs the setup\'s own lifecycle scripts; when they fa
   const b = await gate({ checks: { setup: 'npm ci', unit: 'chk' }, depCache: bad, script: { 'npm run --ignore-scripts postinstall': [{ code: 1, output: 'EACCES' }] } });
   assert.equal(b.verdict, 'pass');
   assert.deepEqual(b.calls.map((c) => c.command), ['npm run --ignore-scripts postinstall', 'npm ci', 'ev', 'chk']);
-  assert.deepEqual(bad.seen, ['restore', 'discard', 'publish']);
+  assert.deepEqual(bad.seen, ['restore', 'discard', 'publish']); // published after its checks passed
+  const failing = store(null);
+  failing.restore = () => { failing.seen.push('restore'); return false; };
+  const c = await gate({ checks: { setup: 'npm ci', unit: 'chk' }, depCache: failing, script: { chk: [{ code: 1, output: 'x' }, { code: 1, output: 'x' }] } });
+  assert.equal(c.verdict, 'fail');
+  assert.deepEqual(failing.seen, ['restore']); // a failing gate publishes nothing
 });
 
 test('defaultRun bounds newline-free tails and preserves the full log and exact exit', { timeout: 10000 }, async (t) => {

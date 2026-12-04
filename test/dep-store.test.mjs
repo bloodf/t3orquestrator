@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createDepStore, installDirs, linkTree, onlyNpmInstalls, pruneStore, referenced, replayOf, storeForCommit, storeKey,
+  createDepStore, installDirs, installScriptBlocker, linkTree, npmConfigOf, onlyNpmInstalls, pruneStore, referenced, replayOf, storeForCommit, storeKey,
 } from '../lib/dep-store.mjs';
 import { linkThreadWorktree } from '../lib/share.mjs';
 
@@ -34,8 +34,9 @@ test('onlyNpmInstalls and installDirs: npm ci/install only, with cd and --prefix
   for (const no of [null, '', 'pnpm install', 'npm ci && npm run build', 'npm ci; rm -rf x', 'npm install left-pad', 'cd x', 'npm ci && nuxt prepare']) {
     assert.equal(onlyNpmInstalls(no), false, String(no));
   }
-  assert.deepEqual(installDirs('npm ci && cd apps/web && npm ci --ignore-scripts'), [{ dir: '.', scripts: true }, { dir: 'apps/web', scripts: false }]);
-  assert.deepEqual(installDirs('npm --prefix apps/web ci'), [{ dir: 'apps/web', scripts: true }]);
+  assert.deepEqual(installDirs('npm ci && cd apps/web && npm ci --ignore-scripts'), [{ dir: '.', scripts: true, env: '' }, { dir: 'apps/web', scripts: false, env: '' }]);
+  assert.deepEqual(installDirs('NODE_ENV=test npm --prefix apps/web ci --ignore-scripts=false'), [{ dir: 'apps/web', scripts: true, env: 'NODE_ENV=test ' }]);
+  assert.deepEqual(installDirs('npm ci --ignore-scripts=true').map((d) => d.scripts), [false]);
 });
 
 test('replayOf: the install dirs\' own lifecycle scripts run again, in npm\'s order; one anywhere else blocks the store', () => {
@@ -48,6 +49,7 @@ test('replayOf: the install dirs\' own lifecycle scripts run again, in npm\'s or
     replay: '(cd apps/web && npm run --ignore-scripts postinstall)',
   });
   assert.deepEqual(replayOf('npm ci --ignore-scripts', { 'package.json': pkg({ postinstall: 'x' }) }), { replay: null });
+  assert.deepEqual(replayOf('CI=1 npm ci', { 'package.json': pkg({ postinstall: 'x' }) }), { replay: '(CI=1 npm run --ignore-scripts postinstall)' });
   assert.deepEqual(replayOf('npm ci', { 'packages/a/package.json': pkg({ postinstall: 'x' }) }), { blocked: 'packages/a/package.json has a postinstall script' });
   assert.deepEqual(replayOf('npm ci', { 'package.json': '{' }), { blocked: 'package.json cannot be read' });
 });
@@ -95,9 +97,53 @@ test('createDepStore: a miss publishes read-only hard links; a hit links the sam
   fs.writeFileSync(path.join(next, 'node_modules', 'dep', 'new.js'), 'n\n');
   fs.renameSync(path.join(next, 'node_modules', 'dep', 'new.js'), path.join(next, 'node_modules', 'dep', 'index.js'));
   assert.equal(fs.readFileSync(stored, 'utf8'), 'module.exports = 1;\n');
+  // a failed replay: the checkout installs in full and the entry goes, so the next passing gate publishes anew
   s2.discard();
   assert.equal(fs.existsSync(path.join(next, 'node_modules')), false);
-  assert.equal(fs.existsSync(stored), true);
+  assert.equal(fs.existsSync(path.join(store, KEY)), false);
+  assert.equal(fs.readFileSync(own, 'utf8'), 'module.exports = 1;\n'); // the checkouts linked from it keep their files
+});
+
+test('createDepStore: a store file made writable again taints its entry: never linked, and dropped', { skip: !asUser }, (t) => {
+  const root = tmp(t);
+  const store = path.join(root, 'deps');
+  const first = path.join(root, 'gate-1');
+  installed(first);
+  fs.mkdirSync(path.join(first, 'node_modules', '.vite'));
+  fs.writeFileSync(path.join(first, 'node_modules', '.vite', 'cache.json'), '{}');
+  const mk = () => createDepStore({ root: store, keyOf: () => ({ key: KEY }) });
+  assert.equal(mk().publish(first), true);
+  assert.equal(fs.existsSync(path.join(store, KEY, 'tree', 'node_modules', '.vite')), false); // a framework cache is not stored
+  fs.chmodSync(path.join(store, KEY, 'tree', 'node_modules', 'dep', 'index.js'), 0o644);
+  const next = path.join(root, 'gate-2');
+  fs.mkdirSync(next);
+  const logs = [];
+  assert.equal(createDepStore({ root: store, keyOf: () => ({ key: KEY }), log: (l) => logs.push(l) }).restore(next), false);
+  assert.match(logs[0], /is writable: the store entry was changed/);
+  assert.equal(fs.existsSync(path.join(store, KEY)), false);
+  assert.deepEqual(fs.readdirSync(next).filter((x) => x !== 'apps'), []);
+});
+
+test('installScriptBlocker: a dependency install script outside the known own-directory builds keeps the store off', () => {
+  const lock = (packages) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'app' }, ...packages } });
+  assert.equal(installScriptBlocker('npm ci', { 'package-lock.json': lock({ 'node_modules/esbuild': { hasInstallScript: true }, 'node_modules/@esbuild/linux-x64': {}, 'node_modules/vue': {} }) }), null);
+  assert.equal(installScriptBlocker('npm ci', { 'package-lock.json': lock({ 'node_modules/@prisma/client': { hasInstallScript: true } }) }), '@prisma/client has an install script');
+  assert.equal(installScriptBlocker('npm ci', { 'package-lock.json': lock({ 'node_modules/a/node_modules/husky': { hasInstallScript: true } }) }), 'husky has an install script');
+  assert.equal(installScriptBlocker('npm ci', {}), 'package.json has no package-lock.json');
+  assert.equal(installScriptBlocker('cd web && npm ci', { 'web/npm-shrinkwrap.json': lock({}) }), null);
+  assert.match(installScriptBlocker('npm ci', { 'package-lock.json': JSON.stringify({ lockfileVersion: 1, dependencies: {} }) }), /lockfileVersion 1/);
+});
+
+test('npmConfigOf: npm_config_* variables and the user and global npmrc are part of the key', (t) => {
+  const dir = tmp(t);
+  fs.writeFileSync(path.join(dir, '.npmrc'), 'registry=https://registry.example.com/\n');
+  fs.writeFileSync(path.join(dir, 'global'), 'omit=dev\n');
+  const a = npmConfigOf({ HOME: dir, npm_config_legacy_peer_deps: 'true', PATH: '/x' }, path.join(dir, 'global'));
+  assert.match(a, /npm_config_legacy_peer_deps=true/);
+  assert.match(a, /registry=https:\/\/registry\.example\.com/);
+  assert.match(a, /omit=dev/);
+  assert.notEqual(npmConfigOf({ HOME: dir, PATH: '/y' }, path.join(dir, 'global')), a);
+  assert.equal(npmConfigOf({ HOME: dir, PATH: '/y' }, path.join(dir, 'global')), npmConfigOf({ HOME: dir, PATH: '/z' }, path.join(dir, 'global')));
 });
 
 test('createDepStore never uses the store as root, without a key, over an existing node_modules, or when a link fails', (t) => {
@@ -146,6 +192,14 @@ test('pruneStore keeps the newest entries and every entry a checkout still links
   assert.deepEqual(pruneStore(store, { now: Date.now() }), { removed: 1, kept: 5 });
   assert.deepEqual(fs.readdirSync(store).sort(), [...names.slice(0, 4), kept].sort());
   assert.deepEqual(pruneStore(path.join(root, 'missing')), { removed: 0, kept: 0 });
+  // an entry a restore touched since it went idle is never removed
+  const late = entry(7);
+  const now = Date.now();
+  fs.utimesSync(path.join(store, late), new Date(now), new Date(now));
+  pruneStore(store, { now: now + 2 * 3600_000, keep: 0 });
+  assert.ok(!fs.readdirSync(store).includes(late)); // two hours later it is idle: it goes
+  assert.ok(fs.readdirSync(store).includes(kept)); // still linked: it stays
+  assert.equal(fs.readdirSync(store).some((n) => n.startsWith('.tmp-gc-')), false);
 });
 
 test('storeForCommit: a worker worktree gets the store only for a stored commit whose unit cannot change dependencies', (t) => {
@@ -162,6 +216,8 @@ test('storeForCommit: a worker worktree gets the store only for a stored commit 
   assert.equal(storeForCommit({ ...args, unit: { paths: ['package.json'] } }), null);
   assert.equal(storeForCommit({ ...args, setup: 'pnpm install' }), null);
   assert.equal(storeForCommit({ ...args, machine: { depCache: false } }), null);
+  assert.equal(storeForCommit({ ...args, project: { depCache: false } }), null);
+  assert.equal(storeForCommit({ ...args, shared: ['node_modules'] }), null); // linked from the main checkout
   assert.equal(storeForCommit({ ...args, keyOf: () => ({ ...found, key: 'b'.repeat(64) }) }), null);
 });
 

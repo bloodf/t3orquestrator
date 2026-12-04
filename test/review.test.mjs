@@ -394,13 +394,18 @@ test('reviewBatches: units go together while one reviewer family is left; a unit
 });
 
 test('pendingUnits: units a running or completed review covers are left out; with none left, all are reviewed again', () => {
-  const state = { units: { a: { state: 'integrated', tier: 2 }, b: { state: 'integrated', tier: 2 }, c: { state: 'gating', tier: 2 } } };
+  const state = {
+    plan: { integrations: [{ unit: 'a', head: 'h1' }, { unit: 'b', head: 'h2' }] },
+    units: { a: { state: 'integrated', tier: 2 }, b: { state: 'integrated', tier: 2 }, c: { state: 'gating', tier: 2 } },
+  };
   const doc = (list) => ({ reviews: list });
   assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([])), ['a', 'b']);
   assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'completed', units: ['a'] }])), ['b']);
   assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'failed', units: ['a'] }])), ['a', 'b']);
   assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'running', units: ['a', 'b'] }])), ['a', 'b']);
-  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'completed' }])), ['a', 'b']); // older record: covers nothing
+  // an older record (no units) covers what was integrated up to its head
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'running', head: 'h1' }])), ['b']);
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'completed', head: 'other' }])), ['a', 'b']);
 });
 
 // Units each authored by the family `authors` names; the registry has one model per family in `families`.
@@ -458,10 +463,10 @@ test('start: a review covers only the units not reviewed yet', async (t) => {
   assert.match(r.out, /^review 2: thread=rv1 model=pfa::m head=\w+\n$/); // fa may review now: only b's author counts
 });
 
-test('start: units no family can review are named, and the rest still start', async (t) => {
+test('start: units no family can review are named, the rest still start, and the exit says some did not', async (t) => {
   const p = await familyProject(t, { a: 'fa', b: 'fa+fb' }, ['fa', 'fb']);
   const r = await orq(['review', 'start'], p);
-  assert.equal(r.code, 0, r.err);
+  assert.equal(r.code, 4, r.err);
   const lines = r.out.trim().split('\n');
   assert.match(lines[0], /^review 1: thread=rv1 model=pfb::m head=\w+ units=a$/);
   assert.equal(lines[1], 'none blocked=family units=b retry_at=- reason="no usable model outside the author families (fa+fb) of units b; a review never runs on its author\'s family"');
