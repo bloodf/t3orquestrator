@@ -131,8 +131,15 @@ protect_init() {
       unix_sockets_test
     } | sed 's/ (deleted)$//' | grep '^/' | sort -u > "$PROTECT_WORK/busy"
   else
+    # no open file listed at all is no census (lsof missing, refused, or failed): the caller then deletes nothing.
+    # lsof exits 1 when some files could not be read; what it did list still counts.
+    lsof -n -u "$_me" -F n > "$PROTECT_WORK/lsof" 2> /dev/null
+    if ! grep -q '^n/' "$PROTECT_WORK/lsof"; then
+      echo 'lsof listed no open files' > "$PROTECT_WORK/keep.err"
+      return 1
+    fi
     {
-      lsof -n -u "$_me" -F n 2>/dev/null | sed -n 's/^n//p'
+      sed -n 's/^n//p' "$PROTECT_WORK/lsof"
       # paths processes were started with; /tmp is /private/tmp here, and lsof names the real path
       ps -axww -o args= 2>/dev/null | tr ' ' '\n' | awk '/^\// { print; if ($0 ~ /^\/tmp\//) print "/private" $0 }'
       unix_sockets_test

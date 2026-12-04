@@ -15,6 +15,7 @@
 #
 #   DRY=1        print what would go (du -sk); change nothing at all
 #   AGE          minutes a temp entry must be idle (default 180)
+#   VAR_TMP_AGE  the same for /var/tmp, which by convention keeps files longer (default 360)
 #   ORQ          the orq command (default: node <kit>/bin/orq.mjs)
 #   MAINT_TEMP_ROOTS  tests only (ORQ_MAINT_TEST=1, every root inside ORQ_MAINT_TEST_AREA): space-separated temp roots
 #                     instead of the built-in list; set any other way, the script deletes nothing. MAINT_DOCKER=1 explicitly opts into Docker pruning
@@ -31,6 +32,7 @@ fi
 KIT=$(cd "$(dirname "$0")/.." && pwd)
 . "$KIT/maint/protect.sh"
 AGE=${AGE:-180}
+VAR_TMP_AGE=${VAR_TMP_AGE:-360}
 DRY=${DRY:-}
 ORQ_HOME=${T3ORQ_HOME:-$HOME/.t3orq}
 LOG=${LOG:-$ORQ_HOME/maint.log}
@@ -50,7 +52,9 @@ clean_root() {
   r=$(resolve_root "$1") || return 0 # never a root reached through a link (but the system temp aliases)
   under_kept "$r" && return 0 # the root itself is kept, or is a repository: nothing under it is scratch
   : > "$work/approved"
-  find -P "$r" -mindepth 1 -maxdepth 1 -user "$me" -mmin +"$AGE" ! -path "$CTRL_GLOB" 2>/dev/null | while IFS= read -r e; do
+  age=$AGE
+  case "$r" in /var/tmp|/private/var/tmp) age=$VAR_TMP_AGE ;; esac
+  find -P "$r" -mindepth 1 -maxdepth 1 -user "$me" -mmin +"$age" ! -path "$CTRL_GLOB" 2>/dev/null | while IFS= read -r e; do
     safe_under "$e" "$r" || continue # never a split line, never outside the root
     case "$(basename "$e")" in
       PostgreSQL.*|tmux-*|systemd-*|.X*|.ICE*|.font*|snap*|ssh-*|diskclean.*|tmpchurn.*|com.apple.*|launchd*|*.sock) continue ;;
@@ -60,7 +64,7 @@ clean_root() {
     if [ -d "$e" ] && [ ! -L "$e" ]; then
       # a socket, FIFO or device anywhere inside: a live server may use it (T3's spawn proxy socket shows in no fd/)
       [ -n "$(find "$e" \( -type s -o -type p -o -type c -o -type b \) -print -quit 2>/dev/null)" ] && continue
-      [ -n "$(find "$e" -mmin -"$AGE" -print -quit 2>/dev/null)" ] && continue
+      [ -n "$(find "$e" -mmin -"$age" -print -quit 2>/dev/null)" ] && continue
     fi
     protected "$e" && continue
     printf '%s\n' "$e" >> "$work/approved"

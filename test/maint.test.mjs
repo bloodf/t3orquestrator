@@ -387,6 +387,21 @@ test('disk-clean tolerates permission errors: the run finishes and the log count
   }
 });
 
+test('disk-clean on macOS deletes nothing when lsof lists no open files', (t) => {
+  const w = world(t);
+  const bin = path.join(w.dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const r = w.run('disk-clean.sh', { PATH: `${bin}:${process.env.PATH}` });
+  if (fs.existsSync('/proc/self')) { // Linux reads /proc, never lsof
+    assert.equal(r.status, 0, r.stderr);
+    return;
+  }
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /nothing deleted: the paths to keep could not be learned \(lsof listed no open files\)/);
+  assert.ok(fs.existsSync(path.join(w.temp, 'old-scratch')));
+});
+
 test('disk-clean and tmp-churn fail closed: when the keep list cannot be learned nothing is deleted', (t) => {
   const w = world(t);
   fs.writeFileSync(path.join(w.dir, 'FAIL'), '');

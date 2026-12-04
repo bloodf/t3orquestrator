@@ -1738,6 +1738,7 @@ test('launch: the work order carries ORQ_TMP, a dir under .orq/tmp made before t
 test('launch: a start T3 refused before any thread existed cools no provider; only T3\'s "no thread" words release the reservation', async (t) => {
   for (const [text, released] of [
     ['thread start failed (exit 1): ThreadLaunchNotRepositoryError: Project /x is not a Git repository. No thread was created', true],
+    ['thread start failed (exit 1): Branch "orq/x/a-a1" already exists in project "/x". No thread was created. Choose another branch.', true],
     ['thread start failed (exit 1): Workspace preparation failed during provision worktree', false],
     ['thread start failed (exit 1): Failed to spawn Git process', false],
     ['thread start failed (exit 1): RpcClientError: transport closed', false],

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyFailure, DEFAULT_COOL_MIN } from '../lib/limits.mjs';
+import { classifyFailure, DEFAULT_COOL_MIN, hostRefusal, noThreadCreated } from '../lib/limits.mjs';
 
 const NOW = Date.parse('2026-11-16T14:30:00Z');
 const MIN = 60_000;
@@ -199,4 +199,18 @@ test('review fix 9: a zoned reset on a daylight-saving change uses the offset at
   // 2026-03-08 spring forward: 9am is PDT (UTC-7), the night before PST
   const night = Date.parse('2026-03-08T07:00:00Z'); // 23:00 PST Mar 7
   assert.equal(classifyFailure("You've hit your limit · resets Mar 8 at 9am (America/Los_Angeles)", night).until, Date.parse('2026-03-08T16:00:00Z'));
+});
+
+test('noThreadCreated: T3\'s own sentence anywhere in its first line, case-sensitive; never a relayed provider line', () => {
+  const branch = 'thread start failed (exit 1): Branch "orq/p/a-a1" already exists in project "/x". No thread was created. Choose another branch.';
+  for (const yes of [branch, 'thread start failed (exit 1): ThreadLaunchNotRepositoryError: Project /x is not a Git repository. No thread was created']) {
+    assert.equal(noThreadCreated(yes), true, yes);
+    assert.equal(hostRefusal(yes), true, yes);
+  }
+  for (const no of [
+    'thread start failed (exit 1): no thread was created',
+    'thread start failed (exit 1): codex: ECONNRESET while No thread was created',
+    'thread start failed (exit 1): boom\nprovider: No thread was created.',
+    'thread start failed (exit 1): Workspace preparation failed during provision worktree',
+  ]) assert.equal(noThreadCreated(no), false, no);
 });

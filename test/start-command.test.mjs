@@ -90,6 +90,26 @@ test('start release: refuses when the launch branch has commits past its base; a
   }
 });
 
+test('start release: refuses when git cannot say whether the launch branch exists', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const at = Date.now() - 20 * 60_000;
+  await commit(p.repo, () => [
+    { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+    { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: null, instance: 'p', model: 'm', key: 'p::m', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+    { type: 'thread-ended', unit: 'a', at, status: 'start-failed' },
+  ]);
+  const intent = { threadId: 'reserve-3-project-a-a1', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true };
+  await writeLease(leasesDir(p.env), intent);
+  const ctx = { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3: { listThreads: () => [] } } };
+  const head = path.join(p.repo, '.git', 'HEAD');
+  await fs.rename(head, `${head}.away`); // git no longer sees a repository here: exit 128, not "missing ref"
+  try {
+    await assert.rejects(start(['release', intent.threadId], ctx), /branch orq\/test\/a-a1 could not be read/);
+  } finally { await fs.rename(`${head}.away`, head); }
+  assert.equal((await listLeases(leasesDir(p.env))).length, 1);
+  assert.equal(await start(['release', intent.threadId], ctx), 0); // a missing branch (exit 1) proves nothing ran there
+});
+
 test('locally retired model refuses reservation before dispatch', async (t) => {
   const { reserve } = await import('../lib/launch.mjs');
   const { registryPath } = await import('../lib/paths.mjs');
