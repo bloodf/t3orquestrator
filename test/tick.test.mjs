@@ -940,6 +940,19 @@ test('hold: no launch while the machine is held; the report says what waits and 
   assert.deepEqual([launches(free).length, free.report.held], [2, false]);
 });
 
+test('gating cap: no new author starts; gates, feedback and integration go on', () => {
+  const G = '9 units wait in gating with their author worktrees (gatingCap 8); no new author starts until gates drain';
+  const r = go(doneA, { gatingHold: G });
+  assert.deepEqual(launches(r), []);
+  assert.equal(r.report.held, true);
+  const gating = go([launched('a'), ended('a')], { gatingHold: G });
+  assert.deepEqual(types(gating).filter((x) => x === 'gate-start'), ['gate-start']);
+  const passed = go([launched('a'), ended('a'), gateStarted('a'), gatedEv('a', 'pass')], { gatingHold: G });
+  assert.deepEqual(types(passed).filter((x) => x === 'integrate'), ['integrate']);
+  const failedOnce = go([launched('a'), ended('a'), gateStarted('a'), gatedEv('a', 'fail')], { gatingHold: G, threads: { 't-a': thread('t-a', { status: 'completed' }) } });
+  assert.deepEqual(types(failedOnce).filter((x) => x === 'send-feedback'), ['send-feedback']);
+});
+
 test('hold: launches, feedback and new gates wait; integration keeps draining', () => {
   const gating = go([launched('a'), ended('a')], { hold: HOLD });
   assert.deepEqual(types(gating).filter((x) => x === 'gate-start'), []);
