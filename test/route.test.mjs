@@ -189,8 +189,34 @@ test('instance limit null uses defaultLimit; a number is an explicit override', 
   assert.deepEqual(keys(go(r, { running: { a: 1, b: 2 }, defaultLimit: 1 })), ['b::m']);
   assert.deepEqual(keys(go(r, { running: { a: 1, b: 2 }, defaultLimit: 2 })), ['a::m', 'b::m']);
   assert.deepEqual(keys(go(r, { running: { a: 1 } })), ['b::m', 'a::m']);
-  assert.deepEqual(keys(go(r, { running: { a: 2 } })), ['b::m']);
+  assert.deepEqual(keys(go(r, { running: { a: 9 } })), ['b::m', 'a::m']); // no fixed default limit
   assert.equal(go(r, { running: { a: 1, b: 3 }, defaultLimit: 1 }).blocked, 'limit');
+});
+
+test('adaptive limit: a provider refusal limits its instance, rising again after 6 h; a user limit always wins', () => {
+  const held = { limit: null, adaptiveLimit: 2, adaptiveCeiling: 3, adaptiveAt: 1000 };
+  const r = reg({ a: inst(held), b: inst({ limit: null }) }, [mod('a', 'm', 2), mod('b', 'm', 2)]);
+  assert.deepEqual(keys(go(r, { running: { a: 2 } })), ['b::m']); // at its refusal's limit
+  assert.deepEqual(keys(go(r, { running: { a: 1 } })), ['b::m', 'a::m']);
+  assert.deepEqual(keys(go(r, { running: { a: 2 }, now: 1000 + 6 * 3600_000 - 1 })), ['b::m']); // still held
+  assert.deepEqual(keys(go(r, { running: { a: 2 }, now: 1000 + 6 * 3600_000 })), ['b::m', 'a::m']); // back at its ceiling
+  assert.deepEqual(keys(go(r, { running: { a: 2 }, defaultLimit: 4 })), ['b::m', 'a::m']); // machine perInstanceLimit wins
+  const own = reg({ a: inst({ ...held, limit: 3 }) }, [mod('a', 'm', 2)]);
+  assert.deepEqual(keys(go(own, { running: { a: 2 } })), ['a::m']); // the instance's own limit wins
+});
+
+test('a wanted tier merely at its limit does not hold back a lower-tier fallback on another instance', () => {
+  const r = reg({
+    a: inst({ limit: null, adaptiveLimit: 1, adaptiveCeiling: 2, adaptiveAt: 1000 }),
+    b: inst({ limit: null }),
+    c: inst({ limit: null }),
+  }, [mod('a', 'm3', 3), mod('b', 'm3', 3, { cooldownUntil: 1000 + 3600_000 }), mod('c', 'm2', 2)]);
+  const out = go(r, { job: 'implement-complex', running: { a: 1 } });
+  assert.deepEqual(keys(out), ['c::m2']);
+  assert.match(out.reason, /or at its concurrency limit; using tier 2/);
+  // the wanted tier back within minutes: still waited for
+  const soon = reg({ ...r.instances }, [mod('a', 'm3', 3), mod('b', 'm3', 3, { cooldownUntil: 1000 + 60_000 }), mod('c', 'm2', 2)]);
+  assert.deepEqual(keys(go(soon, { job: 'implement-complex', running: { a: 1 } })), []);
 });
 
 test('atLeast raises the minimum tier and never lowers it', () => {
@@ -308,13 +334,13 @@ test('fallback: when every model at the tier cools for long, the best free tier 
   assert.equal(out.reason, `every model at tier 4 or above is cooling down until ${new Date(1000 + 5 * HOUR).toISOString()}; using tier 3`);
 });
 
-test('fallback: not for a short cooldown, a tier that is only busy, or models that failed the quality ladder', () => {
+test('fallback: not for a short cooldown, a tier that is only busy, or models that failed the quality ladder; half busy, half cooling falls back', () => {
   const short = reg({ a: inst({ cooldownUntil: 1000 + 5 * 60_000 }), b: inst() }, [mod('a', 'top', 3), mod('b', 'low', 2)]);
   assert.equal(go(short, { job: 'implement-complex' }).blocked, 'cooling');
   const busy = reg({ a: inst({ limit: 1 }), b: inst() }, [mod('a', 'top', 3), mod('b', 'low', 2)]);
   assert.equal(go(busy, { job: 'implement-complex', running: { a: 1 } }).blocked, 'limit');
   const halfBusy = reg({ a: inst({ limit: 1 }), c: inst({ cooldownUntil: 1000 + HOUR }), b: inst() }, [mod('a', 'top', 3), mod('c', 'top', 3), mod('b', 'low', 2)]);
-  assert.equal(go(halfBusy, { job: 'implement-complex', running: { a: 1 } }).blocked, 'mixed');
+  assert.deepEqual(keys(go(halfBusy, { job: 'implement-complex', running: { a: 1 } })), ['b::low']);
   const failed = reg({ a: inst(), b: inst() }, [mod('a', 'top', 3), mod('b', 'low', 2)]);
   assert.equal(go(failed, { job: 'implement-complex', exclude: ['a::top'] }).blocked, 'excluded');
 });
@@ -368,4 +394,15 @@ test('always: still none when no model has quota, and a model with quota is pref
   const r = reg({ a: inst({ limit: 1 }), b: inst() }, [mod('a', 'top', 4), mod('b', 'low', 1)]);
   const out = go(r, { job: 'decide', running: { a: 1 } });
   assert.deepEqual([keys(out), out.candidates[0].overLimit], [['b::low'], undefined]);
+});
+
+test('an always job runs over a wanted model\'s limit instead of falling back to a lower tier', () => {
+  const r = reg({
+    a: inst({ limit: null, adaptiveLimit: 1, adaptiveCeiling: 2, adaptiveAt: 1000 }),
+    b: inst({ limit: null }),
+    c: inst({ limit: null }),
+  }, [mod('a', 'm4', 4), mod('b', 'm4', 4, { cooldownUntil: 1000 + 3600_000 }), mod('c', 'm2', 2)]);
+  const out = go(r, { job: 'plan', running: { a: 1 } });
+  assert.deepEqual(keys(out), ['a::m4']);
+  assert.equal(out.candidates[0].overLimit, true);
 });

@@ -13,8 +13,8 @@ async function tmpFile(content) {
 }
 
 test('machine config: defaults and values', async () => {
-  assert.deepEqual(await loadMachineConfig(await tmpFile()), { perInstanceLimit: 2 });
-  assert.deepEqual(await loadMachineConfig(await tmpFile('{"cap":3}')), { cap: 3, perInstanceLimit: 2 });
+  assert.deepEqual(await loadMachineConfig(await tmpFile()), {});
+  assert.deepEqual(await loadMachineConfig(await tmpFile('{"cap":3}')), { cap: 3 });
 });
 
 test('machine config: invalid values name the file', async () => {
@@ -83,6 +83,8 @@ test('setConfigValue: machine keys and unknown keys', () => {
   assert.deepEqual(setConfigValue({ perInstanceLimit: 2 }, 'cap', '4', 'machine'), { perInstanceLimit: 2, cap: 4 });
   assert.deepEqual(setConfigValue({ cap: 4, perInstanceLimit: 2 }, 'cap', 'null', 'machine'), { perInstanceLimit: 2 });
   assert.equal(setConfigValue({ perInstanceLimit: 2 }, 'perInstanceLimit', '3', 'machine').perInstanceLimit, 3);
+  // the old default stored on disk is cleared back to no limit
+  assert.deepEqual(setConfigValue({ perInstanceLimit: 2, cap: 4 }, 'perInstanceLimit', 'null', 'machine'), { cap: 4 });
   assert.throws(() => setConfigValue({}, 'cap', 'x', 'machine'), /positive integer/);
   assert.throws(() => setConfigValue({}, 'nope', '1', 'machine'), /valid keys: cap, perInstanceLimit/);
   assert.throws(() => setConfigValue({}, 'perInstanceLimit', '1', 'project'), /valid keys: autonomy, base, cap, checks\.setup, checks\.unit, checks\.full/);
