@@ -332,6 +332,7 @@ test('maint prune: every registered project gets the worktree cleanup and both c
   assert.equal(await exists(path.join(waiting, 'apps', 'web', '.next')), false);
   for (const f of ['shared.txt', 'notes.local', 'apps/web']) assert.equal(await exists(path.join(waiting, f)), true, f);
   assert.equal(await exists(path.join(running, 'node_modules')), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(orqDir(p, 'cache-pruned.json'), 'utf8')), { units: ['b'] }); // b's next turn installs first
   // T3 answering with no threads at all while the ledger records launches: unknown, so nothing is touched
   await fs.mkdir(path.join(waiting, 'node_modules'));
   await age(waiting, old);
