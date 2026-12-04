@@ -22,13 +22,13 @@ test('readPressure on linux reads cpu, io and memory pressure, and leaves out wh
   assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 1.5, io: 57.74 }); // io: the "full" line
 });
 
-test('readPressure on linux reads memory from the "full" line and cpu from the "some" line', () => {
+test('readPressure on linux reads io from the "full" line, memory and cpu from the "some" line', () => {
   const files = { '/proc/pressure/cpu': PSI, '/proc/pressure/memory': PSI };
   const read = (f) => {
     if (!(f in files)) throw new Error('ENOENT');
     return files[f];
   };
-  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 72.56, mem: 57.74 });
+  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 72.56, mem: 72.56 });
 });
 
 test('readPressure on linux judges io by user.slice, where agents run, when systemd has it', () => {

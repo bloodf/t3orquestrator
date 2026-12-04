@@ -282,6 +282,22 @@ test('machine gate budget: unit gates and the rolling final stop at gateCap coun
   assert.deepEqual(types(go(allIn, { config: {}, machineGates: { cap: 2, running: 1 } })), ['final-gate']);
   assert.deepEqual(types(go(allIn, { config: {}, machineGates: { cap: 2, running: 2 } })), []);});
 
+test('gate-only hold: the final has the first claim to the one gate; a unit gate runs only with no gate of any project running or installing', () => {
+  const bGating = [...aInC, ...through('b', D).slice(0, 2)];
+  const types = (r) => r.actions.map((a) => a.type);
+  const io = { reasons: ['io pressure 72% (limit 20%)'], launch: [] };
+  const at = (m) => go(bGating, { hold: io, machineGates: { cap: 8, running: 0, units: 0, finals: 0, setups: 0, ...m } });
+  assert.deepEqual(types(at({})), ['final-gate']); // the final first, no unit gate in the same poll
+  assert.equal(at({}).report.heldBack, 1);
+  assert.deepEqual(types(at({ running: 1, setups: 1, units: 1 })), []); // another project's unit gate is installing
+  assert.deepEqual(types(at({ running: 1, finals: 1 })), ['gate-start']); // another final runs: the unit gate goes
+  assert.deepEqual(types(at({ running: 2, finals: 1, units: 1 })), []); // one unit gate runs on the machine already
+  assert.deepEqual(types(at({ running: 8, finals: 1, cap: 8 })), []); // the gate cap still bounds it
+  const allIn = [...aInC, ...through('b', D)];
+  assert.deepEqual(types(go(allIn, { config: {}, hold: io, machineGates: { cap: 8, running: 0, units: 0, finals: 0, setups: 0 } })), ['final-gate']);
+  assert.deepEqual(types(go(allIn, { config: {}, hold: io, machineGates: { cap: 8, running: 1, units: 1, finals: 0, setups: 1 } })), []);
+});
+
 test('final debounce: a run waits for a settled head and at most one per finalDebounceMinutes; a head that never settles still runs', () => {
   const MIN = 60_000;
   const at = (e, t) => ({ ...e, at: NOW - t * MIN });

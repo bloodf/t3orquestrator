@@ -1181,6 +1181,16 @@ test('wait: with no gateCap the gate budget follows available memory, read again
   assert.equal(unitOf(await readState(p.repo), 'a').gateStarts, 0);
 });
 
+test('wait: an unreadable gate lease is named in a note, once', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['idle']] });
+  await fs.mkdir(path.join(p.home, 'gate-leases'), { recursive: true });
+  await fs.writeFile(path.join(p.home, 'gate-leases', `${'0'.repeat(16)}.json`), '{not json');
+  const r = await orq(['wait', '--max-seconds', '40'], p, sim);
+  assert.equal(r.out.split('gate lease files in').length - 1, 1, r.out);
+  assert.match(r.out, /note: 1 gate lease files in .*gate-leases could not be read; they count against the gate cap but not the setup ramp/);
+});
+
 test('wait: an integrated unit proves its check set; a fresh checkout of the same repository and checks starts at full width', async (t) => {
   const remote = 'https://example.invalid/proof.git';
   const first = await makeProject(t, [unitSpec('a')], { cap: 4 });

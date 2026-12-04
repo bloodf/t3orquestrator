@@ -141,6 +141,12 @@ test('admission holds on pressure, keeps the hold through the release band, and 
   assert.deepEqual(mem.launchReasons, ['memory pressure 30% (limit 10%)']);
 });
 
+test('holdText: under a launch hold only the reasons that hold launches follow "nothing new starts"', () => {
+  const reasons = ['io pressure 72% (limit 20%)', 'memory pressure 30% (limit 10%)'];
+  assert.equal(holdText({ launchHeld: true, reasons, launchReasons: [reasons[1]], since: null }, 0), 'memory pressure 30% (limit 10%)');
+  assert.equal(holdText({ launchHeld: false, reasons: [reasons[0]], launchReasons: [], since: null }, 0), 'io pressure 72% (limit 20%)');
+});
+
 test('admission holds on a failing protected service and never holds on facts that carry no pressure', async (t) => {
   const ctx = await context(t);
   ctx.deps.fetch = async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); };
