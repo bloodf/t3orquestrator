@@ -594,7 +594,7 @@ test('wait: a thread with an unknown status is read as running, noted once, and 
   const [a1] = sim.byUnit.a;
   assert.equal(notes.filter((n) => n.includes('does not know')).length, 1);
   assert.ok(notes.includes(`note: thread ${a1.id} has status "throttled" that this version does not know; treated as running`), notes.join('\n'));
-  assert.ok(notes.some((n) => /^note: unit a gave up on thread \S+ \(quiet for 2 min\); it still holds a slot until it ends: interrupt it \(t3_thread_interrupt\)$/.test(n)), notes.join('\n'));
+  assert.ok(notes.some((n) => /^note: unit a gave up on thread \S+ \(quiet for 2 min\); it still holds a slot until it ends or stays quiet 2 min more: interrupt it \(t3_thread_interrupt\)$/.test(n)), notes.join('\n'));
   assert.equal(sim.byUnit.a.length, 2);
   assert.equal((await readLines(path.join(p.repo, '.orq', 'ledger.jsonl'))).filter((e) => e.type === 'thread-ended' && e.status === 'stalled').length, 1);
 });

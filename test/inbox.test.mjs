@@ -199,6 +199,14 @@ test('inbox while an orq wait runs: queued for it, no thread is woken', async (t
   assert.match((await orq(['inbox', 'y'], p, { exec: t3.exec })).out, /^not delivered: /);
 });
 
+test('inbox while only an orq pump holds the runner lock: the stopped orchestrator is still woken', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  await withOrchestrator(p);
+  await fs.writeFile(orqPath(p, 'runner.lock'), JSON.stringify({ pump: true, pid: process.pid, token: 't' }));
+  const t3 = fakeT3('completed');
+  assert.match((await orq(['inbox', 'x'], p, { exec: t3.exec })).out, /^not delivered: [^\n]*\nwoke orchestrator thread/);
+});
+
 test('inbox respects a watchdog hold on this project: no wake, the message stays queued', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   await withOrchestrator(p);

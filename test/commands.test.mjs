@@ -219,7 +219,13 @@ test('plan check: ok and errors', async () => {
   const ok = await orq(['plan', 'check'], s);
   // one unit ready (b waits on a) for the free slots this machine computes: the plan check says so
   assert.match(ok.out, /^machine free slots (\d+), ready now 1\nwarning: 1 units ready for \1 free slots; split the work into more independent vertical slices with disjoint paths, or append the next units\nplan ok: 2 units, order: a b\n$/);
-  assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).ok, true);
+  const json = JSON.parse((await orq(['plan', 'check', '--json'], s)).out);
+  assert.equal(json.ok, true);
+  assert.deepEqual([json.slots.ready, json.slots.toStart], [1, 2]);
+  // a project cap below the machine's free slots is the limit in force
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ cap: 1 }));
+  assert.equal((await orq(['plan', 'check'], s)).out, 'machine free slots 1, ready now 1\nplan ok: 2 units, order: a b\n');
+  assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).slots.free, 1);
   await fs.writeFile(planFile, JSON.stringify({ goal: '', units: [u('a', { job: 'zzz' })] }));
   const bad = await orq(['plan', 'check'], s);
   assert.equal(bad.code, 4);

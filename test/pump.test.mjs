@@ -10,6 +10,7 @@ import { runnerLockPath } from '../lib/paths.mjs';
 import { readState, unitOf } from '../lib/ledger.mjs';
 import { inboxCount } from '../lib/commands/inbox.mjs';
 import { runTick } from '../lib/watchdog.mjs';
+import { appendPumpNotes, takePumpNotes } from '../lib/pump-notes.mjs';
 import { makeProject, unitSpec, sh } from './support/project.mjs';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
@@ -21,14 +22,14 @@ function fakeT3(p) {
   const calls = [];
   const ok = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: '' });
   const opt = (args, name) => args[args.indexOf(name) + 1];
+  const row = (t) => ({
+    threadId: t.id, projectId: 'p', status: 'running', itemCount: 1, updatedAt: new Date(NOW).toISOString(), providerInstanceId: t.instance, model: t.model,
+  });
   const exec = (_bin, args) => {
     calls.push(args.slice(0, 2).join(' '));
     if (args[0] !== 'thread') return { code: 0, stdout: 't3 v1\n', stderr: '' };
-    if (args[1] === 'list') {
-      return ok(threads.map((t) => ({
-        threadId: t.id, projectId: 'p', status: 'running', itemCount: 1, updatedAt: new Date(NOW).toISOString(), providerInstanceId: t.instance, model: t.model,
-      })));
-    }
+    if (args[1] === 'list') return ok(threads.map(row));
+    if (args[1] === 'show') return ok({ thread: row(threads.find((t) => t.id === args[2])), messages: [] });
     if (args[1] === 'start') {
       sh(p.repo, 'branch', opt(args, '--branch'), opt(args, '--worktree'));
       const t = { id: `th${threads.length + 1}`, instance: opt(args, '--provider'), model: opt(args, '--model') };
@@ -90,11 +91,48 @@ test('pump: a project without a plan is skipped silently', async (t) => {
   assert.deepEqual([r.code, r.out], [0, '']);
 });
 
+test('pump: an unreadable controller record is one line, and the runner lock is never taken', async (t) => {
+  const { p, t3 } = await setup(t);
+  await fs.writeFile(path.join(p.repo, '.orq', 'controller.json'), JSON.stringify({ threadId: 'x' }));
+  const r = await pump(p, t3);
+  assert.equal(r.out, `${p.repo}: not pumped: invalid controller record; reconcile ownership before acting\n`);
+  assert.deepEqual(t3.calls, []);
+  await assert.rejects(fs.stat(runnerLockPath(p.repo)));
+});
+
+test('pump: its notes wait in .orq/pump-notes; the next orq wait prints them once and clears the file', async (t) => {
+  const { p, t3 } = await setup(t);
+  await appendPumpNotes(p.repo, ['note: from a pump poll']);
+  await appendPumpNotes(p.repo, ['note: from a pump poll', 'note: another']);
+  const out = [];
+  let clock = NOW;
+  const code = await run(['wait', '--max-seconds', '1'], {
+    stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => out.push(x) }, env: p.env, cwd: p.repo, now: () => clock, sleep: async (ms) => { clock += ms; },
+    deps: { exec: t3.exec, readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }) },
+  });
+  assert.equal(code, 0, out.join(''));
+  const lines = out.join('').split('\n');
+  assert.equal(lines.filter((l) => l === 'note: from a pump poll').length, 1);
+  assert.ok(lines.includes('note: another'));
+  await assert.rejects(fs.stat(path.join(p.repo, '.orq', 'pump-notes')));
+  assert.deepEqual(await takePumpNotes(p.repo), []);
+});
+
 test('watchdog tick runs the pump after the orchestrators, and a dry run does not', async (t) => {
   const { p } = await setup(t);
   const seen = [];
   const ctx = {
-    env: p.env, now: () => NOW, deps: { exec: () => ({}), pump: async (c) => { seen.push(c.env); return ['pumped here']; } },
+    env: p.env,
+    now: () => NOW,
+    deps: {
+      exec: () => ({}),
+      pump: async (c) => {
+        // the watchdog lock is free while the pump runs: a long pump never blocks the next tick
+        await withLock(path.join(p.home, 'watchdog', 'lock'), async () => {}, { timeoutMs: 0 });
+        seen.push(c.env);
+        return ['pumped here'];
+      },
+    },
   };
   assert.deepEqual(await runTick(ctx), ['pumped here']);
   assert.equal(seen.length, 1);

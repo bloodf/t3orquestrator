@@ -61,12 +61,20 @@ test('watchdog: a stopped orchestrator with an open goal is nudged once, then re
   assert.match(await read(path.join(w.home, 'watchdog', 'log')), /alpha: completed, goal open, nudged/);
 });
 
-test('watchdog: ledger progress after a nudge earns another nudge, not a fresh thread', async (t) => {
+test('watchdog: an orq wait poll after a nudge (its stamp) earns another nudge, not a fresh thread', async (t) => {
+  const w = await setup(t);
+  await tick(w, NOW);
+  await fs.writeFile(path.join(w.project, '.orq', 'wait-stamp'), `${NOW + MIN}\n`);
+  assert.deepEqual(await tick(w, NOW + 10 * MIN), ['alpha: completed, goal open, nudged']);
+  assert.equal(w.started.length, 0);
+});
+
+test('watchdog: ledger writes alone (orq pump) are not the orchestrator\'s progress: it is still replaced', async (t) => {
   const w = await setup(t);
   await tick(w, NOW);
   await fs.writeFile(path.join(w.project, '.orq', 'ledger.jsonl'), '{"type":"x"}\n');
-  assert.deepEqual(await tick(w, NOW + 10 * MIN), ['alpha: completed, goal open, nudged']);
-  assert.equal(w.started.length, 0);
+  const [line] = await tick(w, NOW + 10 * MIN);
+  assert.match(line, /no progress 10 min after a nudge; fresh orchestrator new-1/);
 });
 
 test('watchdog: a thread at work, a hold, a remote host, a met goal are left alone', async (t) => {

@@ -594,7 +594,7 @@ test('K7: a quiet running thread is reported at stallMinutes and given up at twi
   const given = quiet(40); // default stallMinutes 20: twice is 40
   assert.deepEqual(evTypes(given), ['thread-ended:a']);
   assert.equal(given.events[0].status, 'stalled');
-  assert.deepEqual(given.report.notes, ['note: unit a gave up on thread t-a (quiet for 40 min); it still holds a slot until it ends: interrupt it (t3_thread_interrupt)']);
+  assert.deepEqual(given.report.notes, ['note: unit a gave up on thread t-a (quiet for 40 min); it still holds a slot until it ends or stays quiet 40 min more: interrupt it (t3_thread_interrupt)']);
   assert.deepEqual(given.report.stalled, []);
   // the thread still runs in T3: its lease is kept (abandoned) and still counts, so with cap 1 nothing launches
   assert.deepEqual(types(given), ['lease-abandon', 'record-failure']);
@@ -768,7 +768,7 @@ test('limit: a quiet running thread whose account is used up is given up after 5
   assert.deepEqual(given.events.map((e) => [e.type, e.status, e.limit?.kind]), [['thread-ended', 'stalled', 'limit']]);
   assert.deepEqual(given.events[0].limit.until, NOW + 9 * 60 * MIN);
   assert.deepEqual(types(given).slice(0, 2), ['lease-abandon', 'launch']); // the usage cooldown is computed, never stored
-  assert.deepEqual(given.report.notes, ['note: unit a gave up on thread t-a (its provider stopped it: usage window weekly at 100%; quiet for 5 min); it still holds a slot until it ends: interrupt it (t3_thread_interrupt)']);
+  assert.deepEqual(given.report.notes, ['note: unit a gave up on thread t-a (its provider stopped it: usage window weekly at 100%; quiet for 5 min); it still holds a slot until it ends or stays quiet 40 min more: interrupt it (t3_thread_interrupt)']);
   assert.equal(launches(given)[0].key, 'c::o2');
   assert.deepEqual(quiet(5, mixed).events, []); // room left: a quiet thread waits for the stall rules
   // signed out (T3 reports the instance unauthenticated or in error): the same, and the instance cools
