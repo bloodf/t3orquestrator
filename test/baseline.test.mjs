@@ -192,6 +192,19 @@ test('baseline path normalization handles long nongate tokens and distinct gate 
   assert.equal(excuse(failed(), unitLog('(fail) known\nerror at /repo/.orq/gate/unit-a/src/x.ts:2:3'), base).verdict, 'pass');
 });
 
+test('baseline scan stays linear on long nonmatching lines up to the line limit', () => {
+  const started = performance.now(); // a sync scan cannot be interrupted by a test timeout
+  for (const line of ['a:1:1'.repeat(1600), '(1,1)'.repeat(1600) + ' x', 'Tests: ' + '1'.repeat(8000)]) {
+    const s = baseline.scan(Array.from({ length: 100 }, (_, i) => line + i).join('\n'));
+    assert.equal(s.incomplete, undefined);
+    assert.equal(s.failures.size, 0);
+  }
+  assert.ok(performance.now() - started < 2000);
+  assert.equal(baseline.scan('Tests:       2 failed, 5 passed, 7 total').count, 2);
+  assert.deepEqual([...baseline.scan('src/a.ts(3,4): error TS2322: bad').failures], ['src/a.ts(3,4): error TS2322: bad']);
+  assert.deepEqual([...baseline.scan('src/a.ts:3:4 - error TS2322: bad').failures], ['src/a.ts:3:4 - error TS2322: bad']);
+});
+
 test('baseline distinct entries and serialized diagnostics are bounded and incomplete comparisons fail closed', () => {
   const lines = Array.from({ length: 5000 }, (_, i) => `(fail) unique-${i}`).join('\n');
   const s = baseline.scan(lines);

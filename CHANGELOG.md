@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `orq start release` no longer refuses because an earlier attempt of the same unit is still updating its thread. A thread the ledger already records as a launch (of this unit or any other) can never be the unrecorded start being released, so it no longer blocks.
+- The baseline scan no longer spends quadratic time on long lines that match no pattern. Two patterns still retried every position of a line up to the 8 KiB line limit: the tsc failure line (a first token full of `:1:1` or `(1,1)` locations with no `error TS` after it) and jest's `Tests: ... failed` count (a long run of digits). A 4 MiB log of such lines took tens of seconds; it now scans in milliseconds, with the same failures and counts read. (#18)
 
 ## [0.25.1] - 2026-12-04
 
