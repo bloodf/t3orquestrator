@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Admission follows the machine instead of fixed counts. `gateConcurrency` and `gateCap` are unset by default (explicit values are still honored); new gates start while pressure, memory, disk and protected services allow, at most one per 16 cores each poll, and new unit launches at most one per 8 cores each poll (at least one of each).
+- Holds are split: `load`, `cpu`, `io` and `busy` hold new gates only; memory (`mem`, `memLevel`), disk or inode shortage and a failing protected service hold new gates, launches and feedback. Worker threads wait on the network, so CPU and I/O pressure no longer stop them.
+- Linux `io` and `mem` pressure are read from the PSI `full` line (every task stalled) instead of `some`; `cpu` still uses `some`. The default pressure `release` is 0.9 (was 0.8).
+- A failed admission probe holds new work only when the disk or memory read failed; any other failed read is noted and holds nothing.
+- The start-one-unit-first guard is keyed by the check set, not the checkout: integrating a unit writes `~/.t3orq/proven/<sha256>` over the `origin` URL, `checks.setup`, `checks.unit` and the root lockfiles, so a fresh clone or worktree of a proven project starts at full width. An unproven check set still starts one unit first.
+
+### Removed
+
+- The gate-backlog launch stop (new units waiting while more than twice `gateConcurrency` units waited for checks).
+
 ### Added
 
 - Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.

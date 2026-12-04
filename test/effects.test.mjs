@@ -15,7 +15,7 @@ import { ensurePlanStarted, withMachine } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
-  cancelStartReservation, confirmGateLease, defaultGateCap, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
+  cancelStartReservation, confirmGateLease, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readGateArtifact } from '../lib/artifacts.mjs';
@@ -765,9 +765,6 @@ test('machine gate budget: a gate starts only while gateCap has room over every 
   alive.delete(5151);
   await collectGate(s.fx, 'a', 1, sha);
   await assert.rejects(fs.stat(path.join(dir(s), `${spawned[0]}.json`))); // confirmed ended: its budget slot is free
-  assert.equal(defaultGateCap(10), 2);
-  assert.equal(defaultGateCap(20), 2);
-  assert.equal(defaultGateCap(32), 4);
 });
 
 test('gate leases: a reused pid and an expired reservation hold nothing; a fresh reservation counts for its whole window, even after its orq wait died; an unreadable lease counts; the gate confirms its own', async (t) => {

@@ -126,13 +126,14 @@ test('admission holds on pressure, keeps the hold through the release band, and 
   assert.deepEqual([held.held, held.since, held.status.free], [true, ctx.clock, 0]);
   assert.deepEqual(held.reasons, ['io pressure 72% (limit 40%)']);
   assert.equal(held.protectHeld, false); // pressure: gates keep draining
+  assert.deepEqual(held.launchReasons, []); // io pressure holds new gates, not new author launches
   const published = JSON.parse(await fs.readFile(selfPath(ctx.env), 'utf8'));
   assert.deepEqual([published.host, published.held, published.cap, published.active, published.pressure.io], ['host-1', true, 16, 5, 72]);
   const since = ctx.clock;
   ctx.clock += 3 * MIN;
-  const band = await go(35);
+  const band = await go(37);
   assert.deepEqual([band.held, band.since], [true, since]);
-  assert.equal(holdText(band, ctx.clock), 'io pressure 35% (limit 40%, releases under 32%), for 3 min');
+  assert.equal(holdText(band, ctx.clock), 'io pressure 37% (limit 40%, releases under 36%), for 3 min');
   ctx.clock += 15_000;
   assert.equal((await go(20)).held, false);
 });

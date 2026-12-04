@@ -131,7 +131,7 @@ test('computeCap: no load reason when the penalty had no effect', () => {
 test('readMachine linux uses process.availableMemory', () => {
   const readFile = (f) => {
     if (f !== '/proc/pressure/io') throw new Error('ENOENT');
-    return 'some avg10=46.00 avg60=0 avg300=0 total=1\n';
+    return 'some avg10=60.00 avg60=0 avg300=0 total=1\nfull avg10=46.00 avg60=0 avg300=0 total=1\n'; // io: the full line
   };
   const m = readMachine({ platform: 'linux', os: fakeOs(), availableMemory: () => 9 * GIB, readFile });
   assert.deepEqual(m, { cores: 10, availableMemBytes: 9 * GIB, load1: 2.5, pressure: { io: 46 }, notes: [] });

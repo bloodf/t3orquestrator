@@ -149,7 +149,7 @@ test('rule 2: a lost gate is restarted once, then needs judgment; concurrency li
   });
   assert.deepEqual(r2(busy), []);
   assert.deepEqual(r2(go([...doneA, launched('b'), ended('b'), launched('c'), ended('c')], { config: { gateConcurrency: 2 } })), ['gate-start:b', 'gate-start:c']);
-  // default gateConcurrency is 2
+  // default gateConcurrency is unbounded: machine pressure and the gate ramp decide
   assert.deepEqual(r2(go([...doneA, launched('b'), ended('b'), launched('c'), ended('c')])), ['gate-start:b', 'gate-start:c']);
 });
 function r2(r) { return r.actions.filter((a) => a.type === 'gate-start').map((a) => `${a.type}:${a.unit}`); }
@@ -805,15 +805,46 @@ test('review fix 7: a give-up on account usage is not written to the registry; o
   assert.deepEqual(on('ag::claude-x').events, []); // the full gemini window does not bind a claude model
 });
 
-test('a long gate queue holds new launches: over 2x gateConcurrency waiting, new units wait and a note says why', () => {
+test('a long gate queue does not hold new launches', () => {
   const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
   const done = ['a', 'b', 'c', 'd'].flatMap((id) => [launched(id), ended(id)]);
-  const held = go(done, { plan: p, config: { gateConcurrency: 1, proven: true }, cap: 8 });
-  assert.equal(types(held).filter((x) => x === 'gate-start').length, 1);
-  assert.deepEqual(launches(held), []);
-  assert.ok(held.report.notes.some((n) => /3 units wait for checks/.test(n)));
-  const open = go(done, { plan: p, config: { gateConcurrency: 2, proven: true }, cap: 8 });
-  assert.deepEqual(launches(open).map((a) => a.unit), ['e']); // 2 waiting after 2 starts: not over 2x2
+  const r = go(done, { plan: p, config: { gateConcurrency: 1, proven: true }, cap: 8 });
+  assert.equal(types(r).filter((x) => x === 'gate-start').length, 1); // an explicit gateConcurrency is still honored
+  assert.deepEqual(launches(r).map((a) => a.unit), ['e']);
+  assert.ok(!r.report.notes.some((n) => /wait for checks/.test(n)));
+});
+
+test('a proven check set launches every ready unit in the first tick of a new checkout', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd'].map((id) => unit(id)) };
+  assert.deepEqual(launches(go([], { plan: p, config: { proven: true }, cap: 8 })).map((a) => a.unit), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(launches(go([], { plan: p, cap: 8 })).map((a) => a.unit), ['a']); // unproven: one first
+});
+
+test('launch ramp: at most one new launch per 8 cores each poll', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
+  const at = (cores) => launches(go([], { plan: p, config: { proven: true }, cap: 8, cores })).length;
+  assert.deepEqual([at(4), at(8), at(16), at(24), at(64)], [1, 1, 2, 3, 5]);
+});
+
+test('gate ramp: at most one new gate per 16 cores each poll', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
+  const done = ['a', 'b', 'c', 'd', 'e'].flatMap((id) => [launched(id), ended(id)]);
+  const at = (cores) => r2(go(done, { plan: p, cores })).length;
+  assert.deepEqual([at(8), at(16), at(32), at(48), at(128)], [1, 1, 2, 3, 5]);
+});
+
+test('cpu or io pressure holds new gates but not new launches; memory pressure holds both', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c'].map((id) => unit(id)) };
+  const evs = [launched('a'), ended('a')];
+  const cpu = { reasons: ['cpu pressure 72% (limit 60%)'], launch: [] };
+  const held = go(evs, { plan: p, config: { proven: true }, hold: cpu });
+  assert.deepEqual(r2(held), []);
+  assert.deepEqual(launches(held).map((a) => a.unit), ['b', 'c']);
+  assert.deepEqual([held.report.held, held.report.hold, held.report.heldBack], [true, 'cpu pressure 72% (limit 60%)', 1]);
+  const mem = { reasons: ['memory pressure 30% (limit 10%)'], launch: ['memory pressure 30% (limit 10%)'] };
+  const both = go(evs, { plan: p, config: { proven: true }, hold: mem });
+  assert.deepEqual([r2(both), launches(both)], [[], []]);
+  assert.equal(both.report.heldBack, 3);
 });
 
 // v0.17.0: a machine under pressure, or with a failing protected service, starts nothing new

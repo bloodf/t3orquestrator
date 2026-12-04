@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { provenProject } from '../lib/archive-move.mjs';
+import { hasProof, proofKey, recordProof } from '../lib/proof.mjs';
 
 async function project(t, archives) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-proven-'));
@@ -31,4 +32,30 @@ test('provenProject: an archive path that is a file counts as not proven, withou
   await fs.mkdir(path.join(cwd, '.orq'), { recursive: true });
   await fs.writeFile(path.join(cwd, '.orq', 'archive'), 'not a directory');
   assert.equal(await provenProject(cwd), false);
+});
+
+test('proofKey: keyed by repository, setup and unit checks and lockfiles, not by checkout; markers live in the orq home', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-proof-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const [a, b] = [path.join(dir, 'a'), path.join(dir, 'b')];
+  await fs.mkdir(a);
+  await fs.mkdir(b);
+  const exec = (remote) => () => ({ code: remote ? 0 : 1, stdout: remote ? `${remote}\n` : '' });
+  const checks = { setup: 'npm ci', unit: 'npm test', full: 'npm run all' };
+  const key = (cwd, c = checks, remote = 'https://example.invalid/r.git') => proofKey(cwd, c, exec(remote));
+  assert.equal(key(a), key(b)); // two checkouts of one repository
+  assert.equal(key(a), key(a, { ...checks, full: 'other' })); // checks.full is not part of the key
+  assert.notEqual(key(a), key(a, { ...checks, unit: 'npm run unit' }));
+  assert.notEqual(key(a), key(a, { ...checks, setup: null }));
+  assert.notEqual(key(a), key(a, checks, 'https://example.invalid/other.git'));
+  assert.notEqual(key(a, checks, ''), key(b, checks, '')); // no remote: the checkout path stands in
+  await fs.writeFile(path.join(a, 'package-lock.json'), '{"v":1}');
+  assert.notEqual(key(a), key(b));
+  await fs.writeFile(path.join(b, 'package-lock.json'), '{"v":1}');
+  assert.equal(key(a), key(b));
+  const env = { T3ORQ_HOME: path.join(dir, 'home') };
+  assert.equal(hasProof(env, key(a)), false);
+  await recordProof(env, key(a), 1);
+  assert.equal(hasProof(env, key(b)), true);
+  await fs.stat(path.join(env.T3ORQ_HOME, 'proven', key(a)));
 });
