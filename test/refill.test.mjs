@@ -300,32 +300,51 @@ test('starvation: units waiting for an instance, or no instance room, are not st
   assert.equal(await readStarvation(p.repo), null);
 });
 
-test('starvation: an unroutable unit is not ready, so the other slots still get work', async (t) => {
-  const p = await setup(t, { backlog: { source: 'github-issues' } }, [unitSpec('a'), unitSpec('b')]);
+test('starvation: an unroutable unit is not ready, so the other slots still get work; issue units that come back unroutable stop the backlog', async (t) => {
+  const p = await setup(t, { backlog: { source: 'github-issues' } }, [unitSpec('a'), unitSpec('b', { job: 'docs' })]);
   // b cannot be routed: the tick reports it; refill counts it out of ready instead of calling the project provider-bound
   const { refill } = await import('../lib/refill.mjs');
+  const gh = fakeGh([issue(1), issue(2), issue(3), issue(4), issue(5)]);
   const run = {
-    fx: { cwd: p.repo, env: p.env, now: () => NOW, deps: { ghExec: fakeGh([issue(1)]).exec } },
-    plan: { goal: 'g', units: [unitSpec('a'), unitSpec('b')] }, config: { backlog: { source: 'github-issues' }, checks: { unit: 'true' } },
+    fx: { cwd: p.repo, env: p.env, now: () => NOW, deps: { ghExec: gh.exec } },
+    plan: { goal: 'g', units: [unitSpec('a'), unitSpec('b', { job: 'docs' })] }, config: { backlog: { source: 'github-issues' }, checks: { unit: 'true' } },
     cap: 4, tickConfig: {}, machine: {},
   };
   const notes = await refill(run, { slotWaiting: [], unroutable: [{ unit: 'b' }] });
-  assert.ok(notes.some((n) => /backlog: appended issue-1/.test(n)), notes.join('\n'));
-  assert.deepEqual(await refill({ ...run, fx: { ...run.fx, now: () => NOW + 2 * MIN } }, { slotWaiting: ['a'], unroutable: [] }), []); // waiting on an instance: not starving
+  assert.ok(notes.some((n) => /backlog: appended issue-1, issue-2, issue-3/.test(n)), notes.join('\n'));
+  // the next poll: the appended units cannot be routed either (a cooling model, a family rule): no more are appended
+  const later = { ...run, fx: { ...run.fx, now: () => NOW + 2 * MIN } };
+  const again = await refill(later, { slotWaiting: [], unroutable: ['b', 'issue-1', 'issue-2', 'issue-3'].map((unit) => ({ unit })) });
+  assert.equal(gh.calls.length, 1);
+  assert.ok(again.includes('note: backlog: waiting, an issue or implement unit cannot be routed now'), again.join('\n'));
+  assert.deepEqual((await readPlan(p)).units.map((u) => u.id), ['a', 'b', 'issue-1', 'issue-2', 'issue-3']);
+  assert.deepEqual(await refill({ ...run, fx: { ...run.fx, now: () => NOW + 4 * MIN } }, { slotWaiting: ['a'], unroutable: [] }), []); // waiting on an instance: not starving
 });
 
-test('backlog: claims drop issue units that are integrated or dropped', async (t) => {
-  const p = await setup(t, { backlog: { source: 'github-issues', max: 1 } });
-  const file = path.join(p.repo, '.orq', 'plan.json');
-  const plan = await readPlan(p);
-  await fs.writeFile(path.join(p.repo, '.orq', 'orders', 'issue-1.md'), 'order\n');
-  await fs.writeFile(file, JSON.stringify({ ...plan, claims: [1, 50], units: [...plan.units, unitSpec('issue-1', { order: '.orq/orders/issue-1.md', paths: ['issue-1/**'] })] }));
-  await fs.appendFile(path.join(p.repo, '.orq', 'ledger.jsonl'), `${JSON.stringify({ type: 'dropped', unit: 'issue-1', at: NOW - 1, reason: 'x' })}\n`);
-  await orq(['pump'], p, { exec: fakeT3(p).exec, ghExec: fakeGh([issue(1), issue(2)]).exec });
-  const next = await readPlan(p);
+test('backlog: an integrated or dropped issue unit keeps its claim while the issue is open, and drops it once closed', async (t) => {
+  const withDropped = async () => {
+    const p = await setup(t, { backlog: { source: 'github-issues', max: 1 } });
+    const plan = await readPlan(p);
+    await fs.writeFile(path.join(p.repo, '.orq', 'orders', 'issue-1.md'), 'order\n');
+    await fs.writeFile(path.join(p.repo, '.orq', 'plan.json'), JSON.stringify({ ...plan, claims: [1, 50], units: [...plan.units, unitSpec('issue-1', { order: '.orq/orders/issue-1.md', paths: ['issue-1/**'] })] }));
+    await fs.appendFile(path.join(p.repo, '.orq', 'ledger.jsonl'), `${JSON.stringify({ type: 'dropped', unit: 'issue-1', at: NOW - 1, reason: 'x' })}\n`);
+    return p;
+  };
+  const open = await withDropped();
+  await orq(['pump'], open, { exec: fakeT3(open).exec, ghExec: fakeGh([issue(1), issue(2)]).exec });
+  assert.deepEqual((await readPlan(open)).claims, [1, 50, 2]); // its pull request may not exist yet
+  const closed = await withDropped();
+  await orq(['pump'], closed, { exec: fakeT3(closed).exec, ghExec: fakeGh([issue(2)]).exec });
+  const next = await readPlan(closed);
   assert.deepEqual(next.units.map((u) => u.id), ['a', 'issue-1', 'issue-2']);
   assert.deepEqual(next.claims, [50, 2]);
 });
+
+test('pickIssues: a pull request links an issue only by a ref at a word start', () => {
+  assert.deepEqual(pickIssues([issue(9)], [{ title: 'C#9 support', body: '' }], new Set(), { source: 'github-issues' }, 5).map((i) => i.number), [9]);
+  assert.deepEqual(pickIssues([issue(9)], [{ title: 'x', body: 'Closes #9.' }], new Set(), { source: 'github-issues' }, 5), []);
+});
+
 
 test('backlog: a plan.json that cannot be written leaves no order file behind', { skip: process.getuid?.() === 0 }, async (t) => {
   const p = await setup(t, { backlog: { source: 'github-issues', max: 1 } });
