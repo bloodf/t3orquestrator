@@ -15,7 +15,33 @@ Preserved data continues to consume disk. This command does not authorize deleti
 
 Starting with v0.23.2, plan archive leaves gate directories and allocation records at their original paths, including unknown legacy scratch. Qualified preservation can run separately before or after archive. Integration worktree removal refuses ignored content and uses non-force Git removal. Earlier versions' archive path could delete gate scratch outside these guards; the repair prevents further deletion and does not restore already deleted bytes.
 
-Old allocations without durable completion remain held. A historical dirty-checkout diagnostic cannot prove that an explicit host verifier was absent. Gate JSON, normal step codes, a PID disappearing or a caller assertion cannot supply the missing proof. There is no receipt-adoption or force flag. Keep the old worktree and records intact. Cooperative records do not protect against another process of the same user forging them.
+## Reconcile a killed gate
+
+A gate whose processes were killed (a host or T3 server restart) leaves its allocation `active` with active readers, and every later gate of that unit fails with `previous allocation is unresolved; reconcile before another gate`:
+
+```sh
+orq gate-artifacts reconcile <unit> --json
+orq gate-artifacts preserve <unit> --json
+orq unit retry <unit>
+```
+
+`reconcile` succeeds only when the allocation owner and every reader marked active are provably dead, and no live process has the checkout as its cwd or an open file in it (children of a killed gate, such as test runners, can outlive it). Proof of death is an absent PID, or a PID whose start identity or boot id differs from the recorded owner (the PID was reused, or the host rebooted). Owners record their start as Linux clock ticks since boot, or elsewhere as `ps` start time read in the C locale and UTC, so a process in another time zone or locale reads the same value. A record from before that proves death only by an absent PID or another boot id; its live PID proves nothing, and neither does a start identity read the other way. A live owner, an owner on another host or PID namespace, a start that cannot be read, or a process listing that is incomplete (`lsof` errors, unreadable `/proc` entries of your own user) is refused with the reason named. A leftover allocation lock is reclaimed only when its recorded creator is provably dead; a lock written before creators were recorded only when it is older than twice the longer gate step timeout.
+
+Where the allocation ends depends on what is on disk:
+
+| Lifecycle | On disk | Result |
+| --- | --- | --- |
+| `active`, `retained` | checkout with its recorded directory identity | `retained`; run `preserve` |
+| any unfinished | no checkout and no Git registration | `disposed`: nothing was left to keep |
+| `preserving` | checkout moved and registered at `.orq/preserved-gates/<id>` | `preserved`: the move is completed |
+| `allocating`, `disposing` | checkout still present | refused: recover by hand |
+| any | checkout gone but still registered, or no recorded directory identity | refused: recover by hand |
+
+Readers proven dead are marked released, and the evidence (who reconciled, each owner and its proof, the processes check, the lock proof, the result, when) is written immutably as `<artifact-id>.reconciled.json` beside `state.json` and as a `gate-artifact-reconciled` ledger event. `preserve` accepts that evidence in place of foreground completion and moves the checkout as above; nothing is deleted. Exit 4 reports a refusal.
+
+`orq wait` and `orq pump` run the same reconcile, then preserve, when a gate died on this guard: at most three attempts per allocation, one then two minutes apart. A reconcile done by hand goes straight to preserve. The gate then counts as recovered and starts again without counting that start, even if a hold or the gate budget defers the start to a later poll, until a gate that ran after the recovery fails. While an attempt remains, the gate is neither started nor judged. A refusal is reported in a note; once the attempts are used up the unit is judged as usual, and the commands above work once the named owner is gone. The process listing runs before the project lock is taken, and a checkout already reconciled by hand is checked again before it is moved.
+
+Old allocations without durable completion or reconcile evidence remain held. A historical dirty-checkout diagnostic cannot prove that an explicit host verifier was absent. Gate JSON, normal step codes or a caller assertion cannot supply the missing proof; a dead owner only allows `reconcile` to retain the checkout for preservation, or to record a checkout that is already gone; it never deletes one. There is no receipt-adoption or force flag. Keep the old worktree and records intact. Cooperative records do not protect against another process of the same user forging them.
 
 A crash during movement remains uncertain, keeps all data and blocks further allocation. Do not edit the journal, force-remove a worktree or clear its lock to retry. Exit 4 reports a preservation refusal; inspect the retained evidence before taking another action.
 

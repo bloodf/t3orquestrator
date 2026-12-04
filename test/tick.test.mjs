@@ -516,6 +516,17 @@ test('rule 2: a gate that could not complete reports why when the gate process l
   assert.equal(twice.events[0].reason, 'gate could not complete: orq: globs must be an array');
 });
 
+test('rule 2: a gate whose dead allocation awaits another automatic reconcile is neither started nor judged', () => {
+  const deferred = { a: { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved', deferred: true } };
+  const r = go([launched('a'), ended('a'), gateStarted('a'), gateStarted('a')], { gates: deferred });
+  assert.deepEqual([types(r), evTypes(r)], [[], []]);
+});
+
+test('rule 2: a gate whose dead allocation was reconciled and preserved starts again past the start limit', () => {
+  const recovered = { a: { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved', recovered: true } };
+  assert.deepEqual(types(go([launched('a'), ended('a'), gateStarted('a'), gateStarted('a')], { gates: recovered })), ['gate-start']);
+});
+
 test('rule 6: a final gate that could not complete reports why when the gate process left an error', () => {
   const started = { type: 'gate-started', unit: FINAL, at: 9, attempt: 1, headSha: C, pid: 1 };
   const lost = { [FINAL]: { running: false, result: null, error: 'orq: boom' } };
@@ -523,6 +534,18 @@ test('rule 6: a final gate that could not complete reports why when the gate pro
   assert.deepEqual(r.report.judgment, [{ unit: FINAL, reason: 'final gate could not complete: orq: boom' }]);
   const silent = go([...doneA, started, started], { plan: { goal: 'g', units: [unit('a')] }, gates: { [FINAL]: { running: false, result: null } } });
   assert.deepEqual(silent.report.judgment, [{ unit: FINAL, reason: 'final gate could not complete' }]);
+});
+
+test('rule 6: a final gate whose dead allocation was recovered starts again past the start limit; deferred it waits', () => {
+  const started = { type: 'gate-started', unit: FINAL, at: 9, attempt: 1, headSha: C, pid: 1 };
+  const plan = { goal: 'g', units: [unit('a')] };
+  const error = 'orq: artifact retained: previous allocation is unresolved; reconcile before another gate';
+  const recovered = go([...doneA, started, started], { plan, gates: { [FINAL]: { running: false, result: null, error, recovered: true } } });
+  assert.deepEqual(recovered.report.judgment, []);
+  assert.ok(types(recovered).includes('final-gate'), types(recovered).join());
+  const deferred = go([...doneA, started, started], { plan, gates: { [FINAL]: { running: false, result: null, error, deferred: true } } });
+  assert.deepEqual(deferred.report.judgment, []);
+  assert.ok(!types(deferred).includes('final-gate'));
 });
 
 test('a queued unit whose dependency was dropped goes to judgment instead of idling', () => {

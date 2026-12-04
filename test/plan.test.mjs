@@ -84,6 +84,14 @@ test('parallel overlap is an error; dependency or disjoint paths are fine', () =
   assert.equal(all.ok, false);
 });
 
+test('a dropped or integrated unit holds no paths; live units still may not overlap', () => {
+  const plan = { goal: 'g', units: [unit('a', { paths: ['src/a/**'] }), unit('b', { paths: ['src/a/**'] }), unit('c', { paths: ['src/a/x.js'] })] };
+  const at = (done) => validatePlan(plan, { jobs, ...files(), cwd: NOWHERE, done: new Set(done) });
+  assert.equal(at(['a', 'b']).ok, true); // c reuses the paths of a dropped and an integrated unit
+  const live = at(['a']); // b and c both still run
+  assert.deepEqual(live.errors, ['units b and c may run in parallel but their paths overlap (src/a/** vs src/a/x.js)']);
+});
+
 test('collects every error, does not stop at the first', () => {
   const r = check({ goal: '', units: [unit('a', { job: 'x', paths: [] })] });
   assert.ok(r.errors.length >= 3);
