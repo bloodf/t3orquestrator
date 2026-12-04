@@ -11,7 +11,7 @@ import { perform, feedbackMessage } from '../lib/effects.mjs';
 import { awaitsFeedback } from '../lib/tick-util.mjs';
 import { tick } from '../lib/tick.mjs';
 import { tendLeases } from '../lib/reconcile.mjs';
-import { ensurePlanStarted, withMachine } from '../lib/launch.mjs';
+import { ensurePlanStarted, tmpLine, withMachine } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
@@ -20,7 +20,10 @@ import {
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readGateArtifact } from '../lib/artifacts.mjs';
 import { readLines } from '../lib/store.mjs';
-import { gateFile, gateLeasesDir } from '../lib/paths.mjs';
+import { gateFile, gateLeasesDir, workerTmpDir } from '../lib/paths.mjs';
+
+// a worker's order ends with its temp dir line (launch.mjs)
+const withTmp = (repo, unit, attempt, text) => `${text}\n\n${tmpLine(workerTmpDir(repo, unit, attempt))}`;
 import { run as rawCli } from '../lib/cli.mjs';
 import { observeThreads } from '../lib/wait-threads.mjs';
 import {
@@ -147,7 +150,7 @@ test('launch: starts from the integration head, swaps the reservation for a leas
   const [[, o]] = s.t3.calls;
   const planId = Math.floor(NOW / 1000).toString(36);
   assert.deepEqual(o, {
-    project: s.p.repo, message: 'Work order for a.\n', provider: 'pa', model: 'm2', worktree: s.p.baseSha,
+    project: s.p.repo, message: withTmp(s.p.repo, 'a', 1, 'Work order for a.\n'), provider: 'pa', model: 'm2', worktree: s.p.baseSha,
     branch: `orq/${planId}/a-a1`, title: 'Implement - a | do a',
   });
   const u = unitOf(await readState(s.p.repo), 'a');
@@ -179,7 +182,7 @@ test('launch: a relaunch gets a fresh branch; attempt 3 prepends the previous fa
     { type: 'gated', unit: 'a', attempt: 2, verdict: 'fail', failures, flags: [], headSha: h });
   await s.act(launchA('a', { attempt: 3, key: 'pa::m3', model: 'm3', tier: 3, failures }));
   const o = startsOf()[2][1];
-  assert.equal(o.message, 'Previous attempt failed the gate:\n- evidence failed (exit 1)\n- outside writable paths: x\n\nWork order for a.\n');
+  assert.equal(o.message, withTmp(s.p.repo, 'a', 3, 'Previous attempt failed the gate:\n- evidence failed (exit 1)\n- outside writable paths: x\n\nWork order for a.\n'));
   assert.match(o.branch, /\/a-a3-l3$/);
   assert.equal(o.model, 'm3');
 });
@@ -1225,9 +1228,9 @@ test('the attempt-3 work order carries the failing output of the attempt-2 gate'
     { type: 'gated', unit: 'a', attempt: 2, verdict: 'fail', failures: ['evidence failed (exit 1)'], flags: [], headSha: h });
   await writeResult(s, 2, { ...failing, steps: [{ name: 'checks', code: 2, tail: 'assert broke\nat x.test.mjs:3' }] });
   await s.act(launchA('a', { attempt: 3, key: 'pa::m3', model: 'm3', tier: 3, failures: ['evidence failed (exit 1)'] }));
-  assert.equal(s.t3.calls[1][1].message, 'Previous attempt failed the gate:\n- evidence failed (exit 1)\n'
+  assert.equal(s.t3.calls[1][1].message, withTmp(s.p.repo, 'a', 3, 'Previous attempt failed the gate:\n- evidence failed (exit 1)\n'
     + 'Output of the failing step (checks):\nassert broke\nat x.test.mjs:3\n'
-    + 'Flag: skipped-test test/a.test.mjs — 1 added line\nFlag: placeholder a.txt — 2 added lines\n\nWork order for a.\n');
+    + 'Flag: skipped-test test/a.test.mjs — 1 added line\nFlag: placeholder a.txt — 2 added lines\n\nWork order for a.\n'));
 });
 
 test('same commit after feedback: no second gate, straight to the next rung', async (t) => {
@@ -1386,7 +1389,7 @@ test('continue: a relaunch after a provider failure starts at the failed branch 
   assert.equal(o.worktree, head);
   assert.match(o.branch, /\/a-a1-l2$/);
   const b = s.p.baseSha.slice(0, 12);
-  assert.equal(o.message, [
+  assert.equal(o.message, withTmp(s.p.repo, 'a', 1, [
     '## Hand-over',
     'A previous worker (pa::m2) stopped because its provider failed. Its committed work (1 commit, '
       + `${b}..${head.slice(0, 12)}) is already in this branch.`,
@@ -1394,7 +1397,7 @@ test('continue: a relaunch after a provider failure starts at the failed branch 
     'Do not start over.',
     '',
     'Work order for a.\n',
-  ].join('\n'));
+  ].join('\n')));
   const u = unitOf(await readState(s.p.repo), 'a');
   assert.deepEqual([u.baseSha, u.continues, u.key], [first.baseSha, head, 'pb::m2']);
   assert.deepEqual(r.notes, ['note: unit a continues on pb::m2 from 1 commit left by pa::m2']);
@@ -1419,20 +1422,20 @@ test('continue: the old worktree is named only when T3 knows it and it exists; n
   sh(n.s.p.repo, 'worktree', 'add', '-q', wt, u.branch);
   await n.s.act(launchA('a', otherModel));
   const clean = n.s.t3.calls.filter((c) => c[0] === 'start')[1][1];
-  assert.deepEqual([clean.worktree, clean.message], [n.s.p.baseSha, 'Work order for a.\n']);
+  assert.deepEqual([clean.worktree, clean.message], [n.s.p.baseSha, withTmp(n.s.p.repo, 'a', 1, 'Work order for a.\n')]);
   assert.equal(unitOf(await readState(n.s.p.repo), 'a').continues, null);
   await fs.writeFile(path.join(wt, 'half.txt'), 'half\n');
   await append(n.s, { type: 'thread-ended', unit: 'a', status: 'failed' });
   await n.s.act(launchA('a', otherModel));
   const dirty = n.s.t3.calls.filter((c) => c[0] === 'start')[2][1];
   assert.equal(dirty.worktree, n.s.p.baseSha);
-  assert.equal(dirty.message, [
+  assert.equal(dirty.message, withTmp(n.s.p.repo, 'a', 1, [
     '## Hand-over',
     'A previous worker (pb::m2) stopped because its provider failed and committed nothing; this branch starts fresh.',
     `Uncommitted files it left may still be in ${wt}: you may read them, never rely on them.`,
     '',
     'Work order for a.\n',
-  ].join('\n'));
+  ].join('\n')));
 });
 
 test('continue: the quality ladder never inherits work; attempt 3 starts fresh from the integration head', async (t) => {
@@ -1589,7 +1592,7 @@ test('S: no link and no line when the manifests differ, the unit changes depende
     if (change) await change(s.p.repo);
     await s.act(launchA());
     const o = s.t3.calls.find((c) => c[0] === 'start')[1];
-    assert.equal(o.message, 'Work order for a.\n', label);
+    assert.equal(o.message, withTmp(s.p.repo, 'a', 1, 'Work order for a.\n'), label);
     assert.equal(fsSync.existsSync(path.join(world.worktrees.th1, 'node_modules')), false, label);
   }
 });
@@ -1687,4 +1690,109 @@ for (const id of ['a', 'integration']) test(`unique gate allocation retries ${id
   assert.match(refused.cleanup, /host scope unknown/);
   assert.equal(readGateArtifact(s.p.repo, path.join(s.p.repo, refused.checkoutPath)).state.phase, 'retained');
   assert.deepEqual(readGateArtifact(s.p.repo, old), before);
+});
+
+test('gate-run: every step gets its own TMPDIR under .orq/tmp/<unit>-<attempt>, removed when the gate passes or fails', async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  const quiet = { write: () => {} };
+  const tmp = path.join(s.p.repo, '.orq', 'tmp', 'a-1');
+  for (const code of [0, 1]) {
+    const seen = [];
+    const run = async (command, { env }) => {
+      seen.push({ ...env, exists: fsSync.existsSync(env.TMPDIR) });
+      fsSync.writeFileSync(path.join(env.TMPDIR, 'scratch'), 'x');
+      return { code, output: '', timedOut: false, completedNormally: true };
+    };
+    await cli(['gate-run', 'a', '1', sha], {
+      stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, clone: () => false },
+    });
+    assert.ok(seen.length > 0);
+    for (const env of seen) {
+      assert.deepEqual([env.TMPDIR, env.TMP, env.TEMP, env.ORQ_TMP, env.exists], [tmp, tmp, tmp, tmp, true]);
+    }
+    const result = JSON.parse(await fs.readFile(gateFile(s.p.repo, 'a', 1, 'json'), 'utf8'));
+    assert.equal(result.verdict, code === 0 ? 'pass' : 'fail');
+    assert.equal(fsSync.existsSync(tmp), false, `removed after exit ${code}`);
+  }
+});
+
+test('launch: the work order carries ORQ_TMP, a dir under .orq/tmp made before the start; integration removes it', async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  const o = s.t3.calls.find((c) => c[0] === 'start')[1];
+  const dir = workerTmpDir(s.p.repo, 'a', 1);
+  assert.equal(dir, path.join(s.p.repo, '.orq', 'tmp', 'a-a1'));
+  assert.ok(o.message.includes(`$ORQ_TMP (${dir})`), o.message);
+  assert.ok(o.message.includes(`export ORQ_TMP='${dir}'; export TMPDIR="$ORQ_TMP"`), o.message);
+  assert.ok(fsSync.statSync(dir).isDirectory());
+  await fs.mkdir(path.join(s.p.repo, '.orq', 'tmp', 'a-2'));
+  await fs.mkdir(path.join(s.p.repo, '.orq', 'tmp', 'ab-a1')); // another unit's: stays
+  await toPassed(s, 'a', { 'a.txt': 'A\n' });
+  await s.act({ type: 'integrate', unit: 'a' });
+  assert.equal(unitOf(await readState(s.p.repo), 'a').state, 'integrated');
+  assert.deepEqual(await fs.readdir(path.join(s.p.repo, '.orq', 'tmp')), ['ab-a1']);
+});
+
+test('launch: a start T3 refused before any thread existed cools no provider; only T3\'s "no thread" words release the reservation', async (t) => {
+  for (const [text, released] of [
+    ['thread start failed (exit 1): ThreadLaunchNotRepositoryError: Project /x is not a Git repository. No thread was created', true],
+    ['thread start failed (exit 1): Branch "orq/x/a-a1" already exists in project "/x". No thread was created. Choose another branch.', true],
+    ['thread start failed (exit 1): Workspace preparation failed during provision worktree', false],
+    ['thread start failed (exit 1): Failed to spawn Git process', false],
+    ['thread start failed (exit 1): RpcClientError: transport closed', false],
+  ]) {
+    const s = await setup(t, [unitSpec('a')]);
+    s.fx.t3 = { startThread: () => { throw new Error(text); } };
+    const before = await registryOf(s.p);
+    await s.act(launchA());
+    assert.deepEqual(await registryOf(s.p), before, text); // no instance or model marked down or cooled
+    const u = unitOf(await readState(s.p.repo), 'a');
+    assert.equal(u.state, 'queued', text);
+    assert.equal(u.providerFailures, 0, text);
+    assert.deepEqual(u.failedKeys, [], text);
+    // a workspace, git or transport failure may come after T3 made the thread: the start stays uncertain
+    assert.equal((await leasesOf(s.p)).filter((l) => l.startPending).length, released ? 0 : 1, text);
+    assert.equal(u.startRefusals ?? 0, released ? 1 : 0, text);
+    assert.deepEqual(u.used, released ? [] : ['pa::m2'], text); // no launch recorded for a proven non-start
+  }
+  // a provider's own refusal, even one relaying a network error, still cools its model
+  for (const text of ['thread start failed (exit 1): boom', 'thread start failed (exit 1): codex: request failed: ECONNRESET']) {
+    const s = await setup(t, [unitSpec('a')]);
+    s.fx.t3 = { startThread: () => { throw new Error(text); } };
+    await s.act(launchA());
+    assert.ok((await registryOf(s.p)).models['pa::m2'].cooldownUntil > NOW, text);
+  }
+});
+
+test('launch: a no-thread refusal that repeats reaches a judgment instead of looping', async (t) => {
+  const s = await setup(t, [unitSpec('a')]);
+  s.fx.t3 = { startThread: () => { throw new Error('thread start failed (exit 1): No thread was created'); } };
+  for (let i = 0; i < 3; i++) await s.act(launchA());
+  assert.equal(unitOf(await readState(s.p.repo), 'a').startRefusals, 3);
+  const r = tick({
+    plan: s.run.plan, state: await readState(s.p.repo), threads: {}, registry: await registryOf(s.p),
+    rules: JSON.parse(await fs.readFile(new URL('../playbook/routing.json', import.meta.url))), leases: [], cap: 2, gates: {}, config: {}, now: NOW,
+  });
+  const judged = r.events.find((e) => e.type === 'needs-judgment');
+  assert.match(judged?.reason ?? '', /^T3 refused to start its thread 3 times: .*No thread was created/);
+});
+
+test('cleanup: a dropped unit keeps its temp dirs while any lease names it; a killed gate\'s dir goes after a day', async (t) => {
+  const { cleanAll } = await import('../lib/cleanup.mjs');
+  const s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  await append(s, { type: 'dropped', unit: 'a' });
+  const tmp = path.join(s.p.repo, '.orq', 'tmp');
+  const old = (NOW - 2 * 24 * 60 * 60_000) / 1000;
+  for (const n of ['b-1', 'c-1']) await fs.mkdir(path.join(tmp, n, 'x'), { recursive: true });
+  for (const p of ['b-1/x', 'b-1']) await fs.utimes(path.join(tmp, p), old, old);
+  const fx = { ...s.fx, cleanup: true };
+  await cleanAll(fx, { threads: [], measure: false });
+  // its abandoned or live worker lease still names it: kept; an old gate dir nobody leases: gone; a recent one stays
+  assert.deepEqual((await fs.readdir(tmp)).sort(), ['a-a1', 'c-1']);
+  await removeLease(path.join(s.p.home, 'leases'), 'th1', { terminal: { id: 'th1', status: 'completed', updatedAt: NOW } });
+  await cleanAll(fx, { threads: [], measure: false });
+  assert.deepEqual(await fs.readdir(tmp), ['c-1']);
 });
