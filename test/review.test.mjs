@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { startSideThread } from '../lib/side-thread.mjs';
 import { commit } from '../lib/ledger.mjs';
 import { listLeases, writeLease } from '../lib/leases.mjs';
+import { pendingUnits, reviewBatches } from '../lib/review.mjs';
 import {
   makeProject, unitSpec, REGISTRY, sh,
 } from './support/project.mjs';
@@ -382,4 +383,102 @@ test('review fix 6: replacements after a limit do not use up the replacement bud
   for (let i = 1; i <= 3; i += 1) out = (await orq(['review', 'show'], p, { status: 'failed', text: capacity, offset: i })).out;
   assert.match(out, /^review 3: failed on \S+; replaced by review 4 on \S+ \(thread rv4\)\n$/);
   assert.deepEqual((await reviews(p)).reviews.slice(0, 3).map((x) => x.limited), [true, true, true]);
+});
+
+test('reviewBatches: units go together while one reviewer family is left; a unit no family can review is uncovered', () => {
+  const fam = { a: ['x'], b: ['y'], c: ['x'], d: ['x', 'y'] };
+  // a batch is reviewable while some family is outside all its authors' families
+  const by = (families) => (ids) => families.some((f) => ids.every((id) => !fam[id].includes(f)));
+  assert.deepEqual(reviewBatches(['a', 'b', 'c', 'd'], (id) => fam[id], by(['x', 'y', 'z'])), { batches: [['a', 'b', 'c', 'd']], uncovered: [] });
+  assert.deepEqual(reviewBatches(['a', 'b', 'c', 'd'], (id) => fam[id], by(['x', 'y'])), { batches: [['a', 'c'], ['b']], uncovered: ['d'] });
+});
+
+test('pendingUnits: units a running or completed review covers are left out; with none left, all are reviewed again', () => {
+  const state = {
+    plan: { integrations: [{ unit: 'a', head: 'h1' }, { unit: 'b', head: 'h2' }] },
+    units: { a: { state: 'integrated', tier: 2 }, b: { state: 'integrated', tier: 2 }, c: { state: 'gating', tier: 2 } },
+  };
+  const doc = (list) => ({ reviews: list });
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([])), ['a', 'b']);
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'completed', units: ['a'] }])), ['b']);
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'failed', units: ['a'] }])), ['a', 'b']);
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'running', units: ['a', 'b'] }])), ['a', 'b']);
+  // an older record (no units) covers what was integrated up to its head
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'running', head: 'h1' }])), ['b']);
+  assert.deepEqual(pendingUnits(['a', 'b', 'c'], state, doc([{ status: 'completed', head: 'other' }])), ['a', 'b']);
+});
+
+// Units each authored by the family `authors` names; the registry has one model per family in `families`.
+async function familyProject(t, authors, families) {
+  const model = (fam) => [`p${fam}::m`, {
+    instance: `p${fam}`, model: 'm', family: fam, tier: 2, tierSource: 'user', available: true, confirmedAt: null, failures: 0, cooldownUntil: null, lastUsedAt: null, outcomes: {}, source: 'user', rejectedAt: null,
+  }];
+  const inst = { enabled: true, constraints: [], limit: null, failures: 0, cooldownUntil: null };
+  const reg = {
+    version: 1, syncedAt: 1, instances: Object.fromEntries(families.map((f) => [`p${f}`, inst])), models: Object.fromEntries(families.map(model)),
+  };
+  const ids = Object.keys(authors);
+  const p = await makeProject(t, ids.map((id) => unitSpec(id)), { registry: reg, cap: 8 });
+  const ev = [{ type: 'plan-started', unit: null, planId: 'p1', baseSha: p.baseSha, integrationBranch: 'orq/p1/integration' }];
+  for (const id of ids) {
+    ev.push(
+      {
+        type: 'launched', unit: id, attempt: 1, launch: 1, threadId: `th-${id}`, key: `p${authors[id]}::m`, instance: `p${authors[id]}`, model: 'm', branch: `orq/p1/${id}-a1`, baseSha: p.baseSha, tier: 2, family: authors[id],
+      },
+      { type: 'thread-ended', unit: id, status: 'completed' },
+      {
+        type: 'gated', unit: id, attempt: 1, verdict: 'pass', failures: [], flags: [], headSha: p.baseSha,
+      },
+      { type: 'integrated', unit: id, head: p.baseSha },
+    );
+  }
+  await commit(p.repo, () => ev.map((e) => ({ at: NOW, ...e })));
+  await fs.writeFile(path.join(p.repo, '.orq/orders/review.md'), 'Review the integrated diff.\n');
+  return p;
+}
+
+test('start: every family authored something: one review per batch, each on a family none of its authors is of', async (t) => {
+  const p = await familyProject(t, { a: 'fa', b: 'fb', c: 'fa' }, ['fa', 'fb']);
+  const r = await orq(['review', 'start'], p);
+  assert.equal(r.code, 0, r.err);
+  const head = p.baseSha.slice(0, 12);
+  assert.equal(r.out, `review 1: thread=rv1 model=pfb::m head=${head} units=a,c\nreview 2: thread=rv2 model=pfa::m head=${head} units=b\n`);
+  const doc = await reviews(p);
+  assert.deepEqual(doc.reviews.map((x) => [x.n, x.family, x.units]), [[1, 'fb', ['a', 'c']], [2, 'fa', ['b']]]);
+  const inputs = r.calls.filter((c) => c.args[1] === 'start').map((c) => c.input);
+  assert.match(inputs[0], /^Review the integrated diff\.\n\nReview scope: only these integrated units/);
+  assert.match(inputs[0], /- a: branch orq\/p1\/a-a1 \(/);
+  assert.match(inputs[1], /- b: branch orq\/p1\/b-a1/);
+  // every unit is covered now: a second start reviews them all again, in the same batches
+  const again = await orq(['review', 'start'], p, { offset: 2 });
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /^review 3: .* units=a,c\nreview 4: .* units=b\n$/);
+});
+
+test('start: a review covers only the units not reviewed yet', async (t) => {
+  const p = await familyProject(t, { a: 'fa', b: 'fb' }, ['fa', 'fb', 'fc']);
+  await fs.writeFile(path.join(p.repo, '.orq/reviews.json'), JSON.stringify({ reviews: [{ n: 1, status: 'completed', units: ['a'], key: 'pfc::m', head: p.baseSha }] }));
+  const r = await orq(['review', 'start'], p);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^review 2: thread=rv1 model=pfa::m head=\w+\n$/); // fa may review now: only b's author counts
+});
+
+test('start: units no family can review are named, the rest still start, and the exit says some did not', async (t) => {
+  const p = await familyProject(t, { a: 'fa', b: 'fa+fb' }, ['fa', 'fb']);
+  const r = await orq(['review', 'start'], p);
+  assert.equal(r.code, 4, r.err);
+  const lines = r.out.trim().split('\n');
+  assert.match(lines[0], /^review 1: thread=rv1 model=pfb::m head=\w+ units=a$/);
+  assert.equal(lines[1], 'none blocked=family units=b retry_at=- reason="no usable model outside the author families (fa+fb) of units b; a review never runs on its author\'s family"');
+  const only = await familyProject(t, { b: 'fa+fb' }, ['fa', 'fb']);
+  const none = await orq(['review', 'start'], only);
+  assert.equal(none.code, 4);
+  assert.match(none.out, /^none blocked=family units=b retry_at=- reason="no usable model outside the author families \(fa\+fb\) of units b;/);
+});
+
+test('route --job review: only the families of units not reviewed yet are out', async (t) => {
+  const p = await familyProject(t, { a: 'fa', b: 'fb' }, ['fa', 'fb']);
+  assert.match((await orq(['route', '--job', 'review'], p)).out, /^none blocked=family/);
+  await fs.writeFile(path.join(p.repo, '.orq/reviews.json'), JSON.stringify({ reviews: [{ n: 1, status: 'completed', units: ['a'], key: 'pfb::m', head: p.baseSha }] }));
+  assert.match((await orq(['route', '--job', 'review'], p)).out, /^1 pfa m tier=2 family=fa/);
 });

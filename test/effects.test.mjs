@@ -948,6 +948,42 @@ test('gate-run: install once: a pnpm-only setup installs on the first gate and t
   assert.equal(commands[0][0], 'pnpm install --frozen-lockfile');
 });
 
+test('gate-run: install once, hard-linked: an npm-only setup installs on the first gate; the next gate links the stored files', { skip: process.getuid?.() === 0 }, async (t) => {
+  let s = await setup(t, [unitSpec('a')]);
+  await s.act(launchA());
+  let sha = await commitOn(s.p.repo, unitOf(await readState(s.p.repo), 'a').branch, { 'a.txt': 'A\n' });
+  const quiet = { write: () => {} };
+  const commands = [];
+  const run = async (command, { cwd }) => {
+    commands.push(command);
+    if (command === 'npm ci') {
+      fsSync.mkdirSync(path.join(cwd, 'node_modules', 'dep'), { recursive: true });
+      fsSync.writeFileSync(path.join(cwd, 'node_modules', 'dep', 'index.js'), 'x\n');
+    }
+    if (command === 'test -f node_modules/dep/index.js') return { code: fsSync.existsSync(path.join(cwd, 'node_modules', 'dep', 'index.js')) ? 0 : 1, output: '', timedOut: false, completedNormally: true };
+    return { code: 0, output: '', timedOut: false, completedNormally: true };
+  };
+  const orq = (args) => cli(args, {
+    stdout: quiet, stderr: quiet, env: s.p.env, cwd: s.p.repo, deps: { verifyArtifactScope: verifySyntheticScope, run, depStoreKey: () => ({ key: 'e'.repeat(64), replay: null }) },
+  });
+  assert.equal(await orq(['config', 'set', 'checks.setup', 'npm ci']), 0);
+  assert.equal(await orq(['config', 'set', 'checks.unit', 'test -f node_modules/dep/index.js']), 0);
+  await orq(['gate-run', 'a', '1', sha]);
+  assert.deepEqual(commands, ['npm ci', 'test -f a.txt', 'test -f node_modules/dep/index.js']);
+  const stored = path.join(s.p.repo, '.orq', 'deps', 'e'.repeat(64), 'tree', 'node_modules', 'dep', 'index.js');
+  assert.equal(fsSync.statSync(stored).mode & 0o222, 0); // read-only in the store
+  const prev = s.p.repo;
+  ({ s, sha } = await freshGateFixture(t, s));
+  fsSync.cpSync(path.join(prev, '.orq', 'deps'), path.join(s.p.repo, '.orq', 'deps'), { recursive: true }); // the same project's store
+  commands.length = 0;
+  await orq(['gate-run', 'a', '1', sha]);
+  assert.deepEqual(commands, ['test -f a.txt', 'test -f node_modules/dep/index.js']); // no install
+  const result = JSON.parse(await fs.readFile(gateFile(s.p.repo, 'a', 1, 'json'), 'utf8'));
+  assert.equal(result.verdict, 'pass');
+  assert.equal(result.steps[0].cached, true);
+  assert.ok(fsSync.existsSync(path.join(s.p.repo, '.orq', 'deps', 'e'.repeat(64), 'manifest.json'))); // the store stays
+});
+
 test('gate-run: a failed final gate keeps its whole output in head-<sha>.log and names it; a passing one keeps none', async (t) => {
   const s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());

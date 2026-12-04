@@ -16,7 +16,7 @@ const realSpawnSync = cp.spawnSync;
 // A real run: no test root override (the cleanup run `orq wait` starts strips every MAINT_* and ORQ_MAINT_* variable).
 const cleanupRun = (args, opts) => {
   const env = opts?.env ?? process.env;
-  return (args ?? []).some((a) => /\/maint\/(tmp-churn|disk-clean)\.sh\b/.test(String(a)))
+  return (Array.isArray(args) ? args : []).some((a) => /\/maint\/(tmp-churn|disk-clean)\.sh\b/.test(String(a)))
     && !env.MAINT_TEMP_ROOTS && !env.MAINT_CHURN_ROOTS && env.ORQ_MAINT_TEST !== '1';
 };
 cp.spawn = function spawn(cmd, args, opts) {
@@ -24,7 +24,7 @@ cp.spawn = function spawn(cmd, args, opts) {
   return realSpawn.apply(this, arguments);
 };
 cp.spawnSync = function spawnSync(cmd, args, opts) {
-  if (cmd === 'lsof' && args?.[0] === '-w') return { status: 1, stdout: '', stderr: 'lsof disabled in tests', error: new Error('lsof disabled in tests') };
+  if (cmd === 'lsof' && Array.isArray(args) && args[0] === '-w') return { status: 1, stdout: '', stderr: 'lsof disabled in tests', error: new Error('lsof disabled in tests') };
   return realSpawnSync.apply(this, arguments);
 };
 syncBuiltinESMExports();
