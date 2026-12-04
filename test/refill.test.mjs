@@ -11,6 +11,7 @@ import { inboxCount } from '../lib/commands/inbox.mjs';
 import { issueTitle, pickIssues, readStarvation } from '../lib/refill.mjs';
 import { issuesOf } from '../lib/ship.mjs';
 import { defaultExec as defaultGitExec } from '../lib/git.mjs';
+import { strayFiles } from '../lib/strays.mjs';
 import {
   makeProject, unitSpec, sh, REGISTRY,
 } from './support/project.mjs';
@@ -68,19 +69,23 @@ async function orq(args, p, { now = NOW, ...deps } = {}) {
   return { code, out: out.join('') };
 }
 
-// gh answering issue and pr lists; every call recorded
-function fakeGh(issues, prs = [], onPrList = () => {}) {
+// gh answering the REST issues list (issues and pull requests, as `--paginate --slurp` pages); every call recorded
+function fakeGh(issues, prs = [], onCall = () => {}) {
   const calls = [];
   const opts = [];
   const argsSeen = [];
+  const rest = (i) => {
+    const { authorAssociation, ...rest } = i;
+    return { ...rest, author_association: authorAssociation };
+  };
+  const items = [...issues.map(rest), ...prs.map((x) => ({ ...x, pull_request: { url: 'u' } }))];
   const exec = (bin, args, o) => {
-    calls.push(`${bin} ${args.slice(0, 2).join(' ')}`);
+    calls.push(`${bin} ${args[0]}`);
     opts.push(o);
     argsSeen.push(args);
-    if (args[0] === 'issue' && args[1] === 'list') return { code: 0, stdout: JSON.stringify(issues), stderr: '' };
-    if (args[0] === 'pr' && args[1] === 'list') {
-      onPrList();
-      return { code: 0, stdout: JSON.stringify(prs), stderr: '' };
+    if (args[0] === 'api') {
+      onCall();
+      return { code: 0, stdout: JSON.stringify([items.slice(0, 3), items.slice(3)]), stderr: '' };
     }
     return { code: 1, stdout: '', stderr: `unexpected gh ${args.join(' ')}` };
   };
@@ -172,9 +177,9 @@ test('backlog: appends exactly free - startable issue units, by parity and label
   assert.ok(order.split('\n').length <= 36, order); // a margin under the 40-line limit
   assert.equal(await inboxCount(p.repo), 0); // the backlog filled the gap: no message
   assert.match(r.out, /note: backlog: appended issue-2, issue-4, issue-14/);
-  assert.deepEqual(gh.calls, ['gh issue list', 'gh pr list']); // reads only: never closes or edits an issue
-  assert.deepEqual(gh.opts.map((o) => o.timeoutMs), [15_000, 15_000]); // inside the 90 s a pump's poll may hold the lock
-  assert.ok(gh.args[0].includes('sort:created-asc')); // the limit cuts the newest, not the oldest
+  // one read-only REST call, every page, oldest first (`gh issue list --json` has no author association)
+  assert.deepEqual(gh.args, [['api', '--paginate', '--slurp', 'repos/{owner}/{repo}/issues?state=open&sort=created&direction=asc&per_page=100']]);
+  assert.deepEqual(gh.opts.map((o) => o.timeoutMs), [30_000]); // inside the 90 s a pump's poll may hold the lock
   assert.equal((await orq(['plan', 'check'], p)).code, 0); // the same validation orq plan runs
 });
 
@@ -192,12 +197,12 @@ test('backlog: missing or signed-out gh degrades to the starvation message and n
   const missing = () => { throw new Error('failed to run gh: spawnSync gh ENOENT'); };
   const r = await orq(['pump'], p, { exec: fakeT3(p).exec, ghExec: missing });
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /note: backlog: gh issue list failed: failed to run gh/);
+  assert.match(r.out, /note: backlog: gh api issues failed: failed to run gh/);
   assert.deepEqual((await readPlan(p)).units.map((x) => x.id), ['a']);
   assert.equal(await inboxCount(p.repo), 1);
   const q = await setup(t, { backlog: { source: 'github-issues' } });
-  const out = await orq(['pump'], q, { exec: fakeT3(q).exec, ghExec: () => ({ code: 4, stdout: '', stderr: 'gh auth login required' }) });
-  assert.match(out.out, /note: backlog: gh issue list failed: gh auth login required/);
+  const out = await orq(['pump'], q, { exec: fakeT3(q).exec, ghExec: () => ({ code: 4, stdout: '', stderr: 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable.' }) });
+  assert.match(out.out, /note: backlog: gh api issues failed: To get started with GitHub CLI, please run: +gh auth login$/m);
   assert.equal(await inboxCount(q.repo), 1);
 });
 
@@ -260,6 +265,7 @@ test('backlog: issue refs in a title are stripped, so the unit names only its ow
   assert.equal(u.title, '#5 regression after 9');
   assert.deepEqual(issuesOf(u.title), ['5']);
   assert.equal(issueTitle('#7, #8 and #9: fix it'), 'fix it');
+  assert.equal(issueTitle('C#9 support, see (#12) and #13'), 'C#9 support, see (12) and 13'); // a ref only at a word start
 });
 
 test('backlog: only trusted authors by default; authors overrides; other orchestrators\' claims and existing orders are skipped', async (t) => {
@@ -292,6 +298,51 @@ test('starvation: units waiting for an instance, or no instance room, are not st
   assert.equal(await inboxCount(p.repo), 0);
   assert.deepEqual(gh.calls, []);
   assert.equal(await readStarvation(p.repo), null);
+});
+
+test('starvation: an unroutable unit is not ready, so the other slots still get work', async (t) => {
+  const p = await setup(t, { backlog: { source: 'github-issues' } }, [unitSpec('a'), unitSpec('b')]);
+  // b cannot be routed: the tick reports it; refill counts it out of ready instead of calling the project provider-bound
+  const { refill } = await import('../lib/refill.mjs');
+  const run = {
+    fx: { cwd: p.repo, env: p.env, now: () => NOW, deps: { ghExec: fakeGh([issue(1)]).exec } },
+    plan: { goal: 'g', units: [unitSpec('a'), unitSpec('b')] }, config: { backlog: { source: 'github-issues' }, checks: { unit: 'true' } },
+    cap: 4, tickConfig: {}, machine: {},
+  };
+  const notes = await refill(run, { slotWaiting: [], unroutable: [{ unit: 'b' }] });
+  assert.ok(notes.some((n) => /backlog: appended issue-1/.test(n)), notes.join('\n'));
+  assert.deepEqual(await refill({ ...run, fx: { ...run.fx, now: () => NOW + 2 * MIN } }, { slotWaiting: ['a'], unroutable: [] }), []); // waiting on an instance: not starving
+});
+
+test('backlog: claims drop issue units that are integrated or dropped', async (t) => {
+  const p = await setup(t, { backlog: { source: 'github-issues', max: 1 } });
+  const file = path.join(p.repo, '.orq', 'plan.json');
+  const plan = await readPlan(p);
+  await fs.writeFile(path.join(p.repo, '.orq', 'orders', 'issue-1.md'), 'order\n');
+  await fs.writeFile(file, JSON.stringify({ ...plan, claims: [1, 50], units: [...plan.units, unitSpec('issue-1', { order: '.orq/orders/issue-1.md', paths: ['issue-1/**'] })] }));
+  await fs.appendFile(path.join(p.repo, '.orq', 'ledger.jsonl'), `${JSON.stringify({ type: 'dropped', unit: 'issue-1', at: NOW - 1, reason: 'x' })}\n`);
+  await orq(['pump'], p, { exec: fakeT3(p).exec, ghExec: fakeGh([issue(1), issue(2)]).exec });
+  const next = await readPlan(p);
+  assert.deepEqual(next.units.map((u) => u.id), ['a', 'issue-1', 'issue-2']);
+  assert.deepEqual(next.claims, [50, 2]);
+});
+
+test('backlog: a plan.json that cannot be written leaves no order file behind', { skip: process.getuid?.() === 0 }, async (t) => {
+  const p = await setup(t, { backlog: { source: 'github-issues', max: 1 } });
+  const dir = path.join(p.repo, '.orq');
+  t.after(() => fs.chmod(dir, 0o755).catch(() => {}));
+  const gh = fakeGh([issue(1)], [], () => fsSync.chmodSync(dir, 0o555)); // after the throttle, before the plan write
+  await orq(['pump'], p, { exec: fakeT3(p).exec, ghExec: gh.exec });
+  await fs.chmod(dir, 0o755);
+  await assert.rejects(fs.stat(path.join(dir, 'orders', 'issue-1.md')));
+  assert.deepEqual((await readPlan(p)).units.map((u) => u.id), ['a']);
+});
+
+test('starvation.json is a kit file, not a stray', async (t) => {
+  const p = await setup(t);
+  await orq(['pump'], p, { exec: fakeT3(p).exec });
+  await fs.stat(path.join(p.repo, '.orq', 'starvation.json'));
+  assert.ok(!(await strayFiles(p.repo)).includes('starvation.json'));
 });
 
 test('config: backlog is validated and settable as JSON', async (t) => {
