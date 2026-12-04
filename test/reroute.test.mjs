@@ -72,22 +72,30 @@ test('recordLimit: the time of the refusal is kept with the hold, so a later usa
 });
 
 const M = 60_000;
-const rate = { kind: 'limit', reason: '429 Too Many Requests', until: NOW + 2 * M };
-test('recordLimit: a concurrency refusal with n threads running learns a limit of n - 1 (at least 1) on the whole instance', () => {
+const rate = { kind: 'limit', reason: '429 Too Many Requests: too many concurrent requests', until: NOW + 2 * M };
+test('recordLimit: a refusal that names concurrency with n threads running learns a limit of n - 1 on the whole instance', () => {
   const r = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 4 });
   assert.deepEqual([r.instances.codex.adaptiveLimit, r.instances.codex.adaptiveCeiling, r.instances.codex.adaptiveAt], [3, 4, NOW]);
   assert.equal(r.instances.codex.limit, 2); // the user's limit is kept, and wins in routing (route.mjs limitOf)
-  const one = recordLimit(REG, 'ag::gemini-3.8-flash', { kind: 'capacity', reason: '503 Service Unavailable', until: NOW + 10 * M }, NOW, { running: 1 });
-  assert.equal(one.instances.ag.adaptiveLimit, 1);
   assert.equal(recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW).instances.codex.adaptiveLimit, undefined); // not measured
 });
 
-test('recordLimit: a used-up quota or a family-scoped hold learns no concurrency limit', () => {
-  const quota = (reason, until) => recordLimit(REG, 'codex::gpt-6.1-terra', { kind: 'limit', reason, until }, NOW, { running: 4 }).instances.codex.adaptiveLimit;
-  assert.equal(quota('You have hit your usage limit', NOW + 2 * M), undefined);
-  assert.equal(quota('RESOURCE_EXHAUSTED', NOW + 2 * M), undefined);
-  assert.equal(quota('Weekly limit reached', NOW + 2 * M), undefined);
-  assert.equal(quota('429 Too Many Requests', NOW + 3 * H), undefined); // a long wait is a quota, not concurrency
+test('recordLimit: with one thread running nothing is learned; routing still takes the instance', () => {
+  const one = recordLimit(REG, 'codex::gpt-6.1-terra', rate, NOW, { running: 1 });
+  assert.equal(one.instances.codex.adaptiveLimit, undefined); // a limit of 1 would be its own ceiling
+  const free = { ...one, instances: { ...one.instances, codex: { ...one.instances.codex, limit: null, cooldownUntil: null } }, models: { 'codex::gpt-6.1-terra': { ...one.models['codex::gpt-6.1-terra'], cooldownUntil: null } } };
+  const keys = route({ registry: free, rules, job: 'implement', now: NOW, running: { codex: 3 } }).candidates.map((c) => c.key);
+  assert.deepEqual(keys, ['codex::gpt-6.1-terra']);
+});
+
+test('recordLimit: a quota, a plain rate limit, an overloaded provider or a family-scoped hold learns no concurrency limit', () => {
+  const learns = (reason, kind = 'limit') => recordLimit(REG, 'codex::gpt-6.1-terra', { kind, reason, until: NOW + 2 * M }, NOW, { running: 4 }).instances.codex.adaptiveLimit;
+  for (const reason of ['Opus limit reached', 'You’ve hit your limit · resets 3pm (UTC)', 'Rate limit reached for gpt-x in organization o on requests per day (RPD). Please try again in 20m',
+    'Claude AI usage limit reached|1795370460', 'RESOURCE_EXHAUSTED', 'Weekly limit reached', '429 Too Many Requests', 'too many concurrent requests: daily quota exceeded']) {
+    assert.equal(learns(reason), undefined, reason);
+  }
+  assert.equal(learns('503 Service Unavailable', 'capacity'), undefined);
+  assert.equal(learns('529 overloaded_error', 'capacity'), undefined);
   // antigravity: a gemini refusal holds the gemini family only, not the instance's claude model
   assert.equal(recordLimit(REG, 'ag::gemini-4-argon', rate, NOW, { running: 3 }).instances.ag.adaptiveLimit, undefined);
 });

@@ -201,10 +201,9 @@ test('withUsage: an instance held because every model of it was refused is free 
   assert.equal(until(only({ limitUntil: undefined, cooldownUntil: null })), NOW + 90 * H); // a sign-out hold: no model was refused
   assert.equal(until(only({}, { cooldownUntil: NOW + 99 * H })), NOW + 99 * H); // a longer failure cooldown on the instance
   assert.ok(until(only(), { ag: usage([w('gemini-weekly', 14)], { down: true }) }) > NOW); // T3 reports it down
-  // a hold lifted early takes the concurrency limit learned from that refusal with it (health.mjs adaptiveLimitOf)
+  // a learned concurrency limit is no quota: a reading that lifts the hold leaves it (health.mjs adaptiveLimitOf)
   const learned = { adaptiveLimit: 1, adaptiveCeiling: 3, adaptiveAt: NOW - H };
-  assert.equal(withUsage(only({}, learned), room, { now: NOW }).instances.ag.adaptiveLimit, undefined);
-  assert.equal(withUsage(only({}, learned), { ag: usage([w('gemini-weekly', 100)]) }, { now: NOW }).instances.ag.adaptiveLimit, 1); // still full: kept
+  assert.equal(withUsage(only({}, learned), room, { now: NOW }).instances.ag.adaptiveLimit, 1);
 });
 
 test('withUsage: a limit hold stands where usage is not per quota group', () => {

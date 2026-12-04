@@ -324,6 +324,18 @@ test('show: a failed review is replaced on another model (same order, same head)
   assert.deepEqual(await listLeases(path.join(p.home, 'leases')), []);
 });
 
+test('show: a failed review is replaced on another instance first, even when its own instance has a cheaper model', async (t) => {
+  const m = (key, model, tier) => ({ ...REGISTRY.models['pa::m2'], instance: key.split('::')[0], model, tier });
+  const registry = { ...REGISTRY, models: { 'pa::m2': m('pa::m2', 'm2', 2), 'pa::m2b': m('pa::m2b', 'm2b', 2), 'pb::m3': m('pb::m3', 'm3', 3) } };
+  const p = await integratedProject(t, { registry });
+  await orq(['review', 'start'], p);
+  const r = await orq(['review', 'show'], p, { status: 'failed', offset: 1 });
+  assert.equal(r.code, 0, r.err);
+  const [one, two] = (await reviews(p)).reviews;
+  assert.equal(one.key, 'pa::m2');
+  assert.equal(two.key, 'pb::m3'); // not pa::m2b, on the instance whose review just failed
+});
+
 test('S: a review thread is told about linked dependencies and its worktree is linked (here T3 never shows it: a note)', async (t) => {
   const p = await integratedProject(t, { lockfile: true });
   await fs.mkdir(path.join(p.repo, 'node_modules', 'x'), { recursive: true });

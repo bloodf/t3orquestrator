@@ -57,6 +57,8 @@ test('corrupt lease file throws naming it', async () => {
 test('runningByInstance counts per instance', () => {
   assert.deepEqual(runningByInstance([lease('1'), lease('2'), lease('3', 'b')]), { a: 2, b: 1 });
   assert.deepEqual(runningByInstance([]), {});
+  // a pending start has not reached its provider: the same set a refusal is measured against (launch.mjs instanceLeases)
+  assert.deepEqual(runningByInstance([lease('1'), { ...lease('2'), reservation: true, startPending: true }]), { a: 1 });
 });
 
 test('setLeaseBlocked flips the flag; countActive skips blocked leases', async () => {

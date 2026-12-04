@@ -105,10 +105,10 @@ test('preferInstances: after a failure the unit moves to the preferred sibling i
   assert.deepEqual(go({ preferInstances: ['^codex(-[0-9]+)?$'] }), ['codex-2::sol', 'claude::sonnet', 'codex::sol']);
 });
 
-// Codex's own rate limit, as its turn error names it: too much at once, not a used-up quota
-const RATE = 'Rate limit reached for gpt-6.1-sol in organization org-x on requests per min (RPM): Limit 3, Used 3. Please try again in 20s.';
+// a concurrency refusal as a Codex turn error names it: too many at once, not a used-up quota
+const RATE = '429 Too Many Requests: too many concurrent requests for this account. Please try again in 20s.';
 
-test('a Codex rate-limit refusal read from T3\'s log limits its instance to one below what ran; a used-up quota does not', async () => {
+test('a Codex concurrency refusal read from T3\'s log limits its instance to one below what ran; a used-up quota does not', async () => {
   const { providerFailure } = await import('../lib/tick-util.mjs');
   const models = [mod('codex', 'sol', 'openai'), mod('claude', 'sonnet', 'anthropic')];
   const registry = { version: 1, instances: { codex: { ...inst, limit: null }, claude: { ...inst, limit: null } }, models: Object.fromEntries(models) };
