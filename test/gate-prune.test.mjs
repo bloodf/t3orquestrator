@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { pruneGateCaches, TIGHT_IDLE_MINUTES } from '../lib/gate-prune.mjs';
 
 const NOW = 1_800_000_000_000;
@@ -15,14 +16,17 @@ function project(t) {
   return repo;
 }
 
-// An allocation with source, a receipt, node_modules, a nested package's .next, and a deep cache past the limit.
+// A checkout with source, a receipt, node_modules, a nested package's .next, a deep cache past the limit, and a
+// tracked (vendored) .turbo, which is never removed.
 function allocation(repo, kind, name, ageMin) {
   const dir = path.join(repo, '.orq', kind, name);
-  const files = ['src/a.js', 'receipt.json', 'node_modules/dep/index.js', 'apps/web/.next/cache/x', 'a/b/c/d/e/node_modules/deep.js'];
+  const files = ['src/a.js', 'receipt.json', 'node_modules/dep/index.js', 'apps/web/.next/cache/x', 'a/b/c/d/e/node_modules/deep.js', 'vendor/.turbo/x'];
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
     fs.writeFileSync(path.join(dir, f), 'x');
   }
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules\n.next/\n');
+  for (const args of [['init', '-q'], ['add', '.gitignore', 'src', 'receipt.json', 'vendor']]) spawnSync('git', args, { cwd: dir });
   const at = new Date(NOW - ageMin * MIN);
   const touch = (p) => { fs.utimesSync(p, at, at); if (fs.lstatSync(p).isDirectory()) fs.readdirSync(p).forEach((n) => touch(path.join(p, n))); };
   touch(dir);
@@ -39,7 +43,7 @@ test('gate prune: an idle gate drops node_modules and framework caches; source, 
   assert.equal(r.removed, 2);
   assert.equal(has(gate, 'node_modules'), false);
   assert.equal(has(gate, 'apps/web/.next'), false);
-  for (const f of ['src/a.js', 'receipt.json', 'apps/web', 'a/b/c/d/e/node_modules/deep.js']) assert.ok(has(gate, f), f);
+  for (const f of ['src/a.js', 'receipt.json', 'apps/web', 'a/b/c/d/e/node_modules/deep.js', 'vendor/.turbo/x']) assert.ok(has(gate, f), f);
 });
 
 test('gate prune: recent activity, a holding process, or a name in config or an unfinished verification keeps the caches', async (t) => {
@@ -50,13 +54,14 @@ test('gate prune: recent activity, a holding process, or a name in config or an 
   const verifying = allocation(repo, 'gate', 'v-123', 45);
   const verified = allocation(repo, 'gate', 'v-456', 45);
   const young = allocation(repo, 'preserved-gates', 'kept-1', 60); // preserved: 120 minutes by default
-  fs.writeFileSync(path.join(repo, '.orq', 'config.json'), JSON.stringify({ note: 'named-in-config' }));
+  const short = allocation(repo, 'gate', 'a', 45); // a short name that appears in the config text, not as a name
+  fs.writeFileSync(path.join(repo, '.orq', 'config.json'), JSON.stringify({ keep: '.orq/gate/named-in-config', base: 'main' }));
   fs.mkdirSync(path.join(repo, '.orq', 'verifications'));
   fs.writeFileSync(path.join(repo, '.orq', 'verifications', 'v-123.json'), JSON.stringify({ id: 'v-123', state: 'running' }));
   fs.writeFileSync(path.join(repo, '.orq', 'verifications', 'v-456.json'), JSON.stringify({ id: 'v-456', state: 'pass' }));
   const holding = () => [path.join(held, 'src')];
   const r = await pruneGateCaches(repo, { now: NOW, held: holding });
-  assert.deepEqual(r.pruned, [verified]);
+  assert.deepEqual(r.pruned.sort(), [short, verified].sort());
   for (const d of [recent, held, named, verifying, young]) assert.ok(has(d, 'node_modules'), d);
   // a disk that holds: tighter idle times
   assert.deepEqual((await pruneGateCaches(repo, { now: NOW, held: holding, idle: TIGHT_IDLE_MINUTES })).pruned, [young]);

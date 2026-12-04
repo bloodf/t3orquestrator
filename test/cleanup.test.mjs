@@ -309,6 +309,7 @@ test('maint prune: every registered project gets the worktree cleanup and both c
   await fs.mkdir(path.join(running, 'node_modules'));
   await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a'), launch('b', 'orq/p/b-a1'), { type: 'thread-ended', unit: 'b', at: 5, status: 'completed' }, launch('c', 'orq/p/c-a1')]);
   const gate = orqDir(p, 'gate', 'a.gate-999999-1');
+  sh(p.repo, 'worktree', 'add', '-q', '--detach', gate, p.baseSha);
   await fs.mkdir(path.join(gate, 'node_modules', 'dep'), { recursive: true });
   await fs.writeFile(path.join(gate, 'receipt.json'), '{}');
   const old = new Date(NOW - 3 * 60 * 60_000);
