@@ -6,9 +6,11 @@ import {
 
 const PSI = 'some avg10=72.56 avg60=74.18 avg300=69.04 total=44229796797\nfull avg10=57.74 avg60=61.03 avg300=55.64 total=34409198714\n';
 
-test('parsePsi reads the 10-second "some" average', () => {
+test('parsePsi reads the 10-second average of the "some" or the "full" line', () => {
   assert.equal(parsePsi(PSI), 72.56);
+  assert.equal(parsePsi(PSI, 'full'), 57.74);
   assert.throws(() => parsePsi('garbage'), /some avg10/);
+  assert.throws(() => parsePsi('some avg10=1.00 avg60=0 avg300=0 total=1\n', 'full'), /full avg10/);
 });
 
 test('readPressure on linux reads cpu, io and memory pressure, and leaves out what it cannot read', () => {
@@ -17,19 +19,28 @@ test('readPressure on linux reads cpu, io and memory pressure, and leaves out wh
     if (!(f in files)) throw new Error('ENOENT');
     return files[f];
   };
-  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 1.5, io: 72.56 });
+  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 1.5, io: 57.74 }); // io: the "full" line
+});
+
+test('readPressure on linux reads io from the "full" line, memory and cpu from the "some" line', () => {
+  const files = { '/proc/pressure/cpu': PSI, '/proc/pressure/memory': PSI };
+  const read = (f) => {
+    if (!(f in files)) throw new Error('ENOENT');
+    return files[f];
+  };
+  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { cpu: 72.56, mem: 72.56 });
 });
 
 test('readPressure on linux judges io by user.slice, where agents run, when systemd has it', () => {
   const files = {
     '/proc/pressure/io': PSI,
-    '/sys/fs/cgroup/user.slice/io.pressure': 'some avg10=6.02 avg60=4 avg300=3 total=1\n',
+    '/sys/fs/cgroup/user.slice/io.pressure': 'some avg10=6.02 avg60=4 avg300=3 total=1\nfull avg10=3.01 avg60=2 avg300=1 total=1\n',
   };
   const read = (f) => {
     if (!(f in files)) throw new Error('ENOENT');
     return files[f];
   };
-  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { io: 6.02 });
+  assert.deepEqual(readPressure({ platform: 'linux', readFile: read }), { io: 3.01 });
 });
 
 const core = (busy, idle) => ({ times: { user: busy, nice: 0, sys: 0, idle, irq: 0 } });
@@ -75,7 +86,7 @@ test('judge on macOS holds by CPU busy, never by the load average', () => {
   assert.equal(judge(mac).held, false); // load 6.9 per core with the CPU 56% idle: no hold
   const busy = judge({ ...mac, busy: 93 });
   assert.deepEqual([busy.held, busy.holding, busy.reasons], [true, ['busy'], ['cpu busy 93% (limit 90%)']]);
-  assert.equal(judge({ ...mac, busy: 80 }, {}, ['busy']).held, true); // releases under 72%
+  assert.equal(judge({ ...mac, busy: 85 }, {}, ['busy']).held, true); // releases under 81%
   assert.equal(judge({ ...mac, busy: 70 }, {}, ['busy', 'load']).held, false); // a load hold from an older reading ends
   assert.equal(judge({ load: 6.9, memLevel: 1 }).held, true); // no busy reading (cpus failed): load still judged
 });
@@ -89,7 +100,7 @@ test('judge holds at a limit and names every metric over it', () => {
   assert.deepEqual(judge({ load: 0.4, cpu: 2, io: 10, mem: 0 }), { held: false, holding: [], reasons: [] });
   const r = judge({ load: 2.5, cpu: 2, io: 72.56, mem: 0 });
   assert.deepEqual([r.held, r.holding], [true, ['load', 'io']]);
-  assert.deepEqual(r.reasons, ['load 2.5 per core (limit 2)', 'io pressure 73% (limit 40%)']);
+  assert.deepEqual(r.reasons, ['load 2.5 per core (limit 2)', 'io pressure 73% (limit 20%)']);
   assert.deepEqual(judge({ memLevel: 2 }).reasons, []); // warning is where a Mac lives; critical holds
   assert.deepEqual(judge({ memLevel: 4 }).reasons, ['memory pressure level 4 (limit 4)']);
   assert.deepEqual(judge({ memLevel: 2 }, { memLevel: 2 }).reasons, ['memory pressure level 2 (limit 2)']);
@@ -97,12 +108,12 @@ test('judge holds at a limit and names every metric over it', () => {
 });
 
 test('judge releases only under the release share of a limit (hysteresis)', () => {
-  const between = { io: 35, load: 1.8 }; // io: under the limit 40, over the release point 32
+  const between = { io: 19, load: 1.8 }; // io: under the limit 20, over the release point 18
   assert.equal(judge(between, {}, []).held, false);
   const kept = judge(between, {}, ['io']);
   assert.deepEqual([kept.held, kept.holding], [true, ['io']]); // load never held: it is judged against its own limit
-  assert.deepEqual(kept.reasons, ['io pressure 35% (limit 40%, releases under 32%)']);
-  assert.equal(judge({ io: 31 }, {}, ['io']).held, false);
+  assert.deepEqual(kept.reasons, ['io pressure 19% (limit 20%, releases under 18%)']);
+  assert.equal(judge({ io: 17 }, {}, ['io']).held, false);
   assert.equal(judge({ memLevel: 2 }, {}, ['memLevel']).held, false);
   assert.equal(judge(between, {}, 'io').held, false); // a stored value that is not a list holds nothing
 });
@@ -110,7 +121,7 @@ test('judge releases only under the release share of a limit (hysteresis)', () =
 test('judge takes limits from machine config; false turns it off', () => {
   assert.equal(judge({ io: 35 }, { io: 30 }).held, true);
   assert.equal(judge({ load: 9, io: 99 }, false).held, false);
-  assert.equal(DEFAULT_PRESSURE.release, 0.8);
+  assert.deepEqual([DEFAULT_PRESSURE.release, DEFAULT_PRESSURE.io], [0.9, 20]);
 });
 
 test('pressureText is one short line of what was read', () => {

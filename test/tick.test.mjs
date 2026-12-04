@@ -149,7 +149,7 @@ test('rule 2: a lost gate is restarted once, then needs judgment; concurrency li
   });
   assert.deepEqual(r2(busy), []);
   assert.deepEqual(r2(go([...doneA, launched('b'), ended('b'), launched('c'), ended('c')], { config: { gateConcurrency: 2 } })), ['gate-start:b', 'gate-start:c']);
-  // default gateConcurrency is 2
+  // default gateConcurrency is unbounded: machine pressure and the gate ramp decide
   assert.deepEqual(r2(go([...doneA, launched('b'), ended('b'), launched('c'), ended('c')])), ['gate-start:b', 'gate-start:c']);
 });
 function r2(r) { return r.actions.filter((a) => a.type === 'gate-start').map((a) => `${a.type}:${a.unit}`); }
@@ -815,15 +815,88 @@ test('review fix 7: a give-up on account usage is not written to the registry; o
   assert.deepEqual(on('ag::claude-x').events, []); // the full gemini window does not bind a claude model
 });
 
-test('a long gate queue holds new launches: over 2x gateConcurrency waiting, new units wait and a note says why', () => {
+test('gate starvation guard: a cpu, io, load or busy hold starts one gate at a time per machine, never more', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c'].map((id) => unit(id)) };
+  const done = ['a', 'b', 'c'].flatMap((id) => [launched(id), ended(id)]);
+  const io = { reasons: ['io pressure 72% (limit 20%)'], launch: [] };
+  const one = go(done, { plan: p, hold: io, cores: 64, machineGates: { cap: 10, running: 0, setups: 0 } });
+  assert.deepEqual(r2(one), ['gate-start:a']);
+  assert.equal(one.report.heldBack, 2);
+  // another project's gate is still in checks.setup: this poll starts none
+  const busy = go(done, { plan: p, hold: io, cores: 64, machineGates: { cap: 10, running: 1, setups: 1 } });
+  assert.deepEqual(r2(busy), []);
+  assert.equal(busy.report.heldBack, 3);
+  // memory holds everything
+  const mem = { reasons: ['memory pressure 30% (limit 10%)'], launch: ['memory pressure 30% (limit 10%)'] };
+  assert.deepEqual(r2(go(done, { plan: p, hold: mem, cores: 64 })), []);
+});
+
+test('gate ramp counts every project\'s gates still in checks.setup, and the memory gate cap', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd'].map((id) => unit(id)) };
+  const done = ['a', 'b', 'c', 'd'].flatMap((id) => [launched(id), ended(id)]);
+  const at = (setups, cap = 10) => r2(go(done, { plan: p, cores: 48, machineGates: { cap, running: setups, setups } })).length;
+  assert.deepEqual([at(0), at(1), at(2), at(3)], [3, 2, 1, 0]); // ramp 3 on 48 cores
+  assert.equal(at(0, 2), 2); // the gate cap (memory-driven by default) still bounds it
+});
+
+test('launch ramp keeps routing the units past it: unroutable and slot-waiting units are still reported', () => {
+  const p = { goal: 'g', units: [unit('a'), unit('b'), unit('c')] };
+  const oneSlot = { ...registry, instances: { a: { ...inst, limit: 1 } }, models: Object.fromEntries([model('a', 'm2', 2)]) };
+  const r = go([], { plan: p, config: { proven: true }, cap: 4, cores: 8, registry: oneSlot });
+  assert.deepEqual(launches(r).map((a) => a.unit), ['a']);
+  assert.deepEqual(r.report.slotWaiting, ['b', 'c']); // routed after the ramp: the instance limit is still reported
+  const empty = go([], { plan: p, config: { proven: true }, cores: 8, registry: { version: 1, instances: {}, models: {} } });
+  assert.deepEqual(empty.report.unroutable.map((x) => x.unit), ['a', 'b', 'c']);
+  const ramped = go([], { plan: p, config: { proven: true }, cap: 4, cores: 8 });
+  assert.deepEqual([launches(ramped).length, ramped.report.queued], [1, 2]);
+  // a unit past a ramp-limited one is still routed: x's only model is on an instance at its limit, reported now
+  const split = { ...registry, instances: { a: { ...inst }, b: { ...inst, limit: 1 } }, models: Object.fromEntries([model('a', 'm2', 2), model('b', 'm4', 4)]) };
+  const late = { goal: 'g', units: [unit('a'), unit('b'), unit('x', { job: 'architecture' })] };
+  const r2nd = go([], { plan: late, config: { proven: true }, cap: 8, cores: 8, registry: split, leases: [lease('x1', { instance: 'b', model: 'm4' })] });
+  assert.deepEqual(launches(r2nd).map((a) => a.unit), ['a']);
+  assert.deepEqual(r2nd.report.slotWaiting, ['x'], JSON.stringify(r2nd.report));
+});
+
+test('a long gate queue does not hold new launches', () => {
   const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
   const done = ['a', 'b', 'c', 'd'].flatMap((id) => [launched(id), ended(id)]);
-  const held = go(done, { plan: p, config: { gateConcurrency: 1, proven: true }, cap: 8 });
-  assert.equal(types(held).filter((x) => x === 'gate-start').length, 1);
-  assert.deepEqual(launches(held), []);
-  assert.ok(held.report.notes.some((n) => /3 units wait for checks/.test(n)));
-  const open = go(done, { plan: p, config: { gateConcurrency: 2, proven: true }, cap: 8 });
-  assert.deepEqual(launches(open).map((a) => a.unit), ['e']); // 2 waiting after 2 starts: not over 2x2
+  const r = go(done, { plan: p, config: { gateConcurrency: 1, proven: true }, cap: 8 });
+  assert.equal(types(r).filter((x) => x === 'gate-start').length, 1); // an explicit gateConcurrency is still honored
+  assert.deepEqual(launches(r).map((a) => a.unit), ['e']);
+  assert.ok(!r.report.notes.some((n) => /wait for checks/.test(n)));
+});
+
+test('a proven check set launches every ready unit in the first tick of a new checkout', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd'].map((id) => unit(id)) };
+  assert.deepEqual(launches(go([], { plan: p, config: { proven: true }, cap: 8 })).map((a) => a.unit), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(launches(go([], { plan: p, cap: 8 })).map((a) => a.unit), ['a']); // unproven: one first
+});
+
+test('launch ramp: at most one new launch per 8 cores each poll', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
+  const at = (cores) => launches(go([], { plan: p, config: { proven: true }, cap: 8, cores })).length;
+  assert.deepEqual([at(4), at(8), at(16), at(24), at(64)], [1, 1, 2, 3, 5]);
+});
+
+test('gate ramp: at most one new gate per 16 cores each poll', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c', 'd', 'e'].map((id) => unit(id)) };
+  const done = ['a', 'b', 'c', 'd', 'e'].flatMap((id) => [launched(id), ended(id)]);
+  const at = (cores) => r2(go(done, { plan: p, cores })).length;
+  assert.deepEqual([at(8), at(16), at(32), at(48), at(128)], [1, 1, 2, 3, 5]);
+});
+
+test('cpu or io pressure holds new gates but not new launches; memory pressure holds both', () => {
+  const p = { goal: 'g', units: ['a', 'b', 'c'].map((id) => unit(id)) };
+  const evs = [launched('a'), ended('a')];
+  const cpu = { reasons: ['cpu pressure 72% (limit 60%)'], launch: [] };
+  const held = go(evs, { plan: p, config: { proven: true }, hold: cpu, cores: 64 });
+  assert.deepEqual(r2(held), ['gate-start:a']); // starvation guard: one gate still starts
+  assert.deepEqual(launches(held).map((a) => a.unit), ['b', 'c']);
+  assert.deepEqual([held.report.held, held.report.hold, held.report.heldBack], [false, 'cpu pressure 72% (limit 60%)', 0]);
+  const mem = { reasons: ['memory pressure 30% (limit 10%)'], launch: ['memory pressure 30% (limit 10%)'] };
+  const both = go(evs, { plan: p, config: { proven: true }, hold: mem });
+  assert.deepEqual([r2(both), launches(both)], [[], []]);
+  assert.equal(both.report.heldBack, 3);
 });
 
 // v0.17.0: a machine under pressure, or with a failing protected service, starts nothing new

@@ -68,6 +68,20 @@ test('in-path unit with passing evidence passes, runs in the fresh worktree', as
   assert.deepEqual(r.gitCalls[0], ['commitsAhead', r.repo, BASE, HEAD]);
 });
 
+test('onSetupDone marks the end of checks.setup (or its absence) before evidence and checks run', async () => {
+  const order = [];
+  const track = (over) => gate({ ...over, onSetupDone: async () => { order.push('setup-done'); } });
+  const withSetup = await track({ checks: { setup: 'install', unit: 'ut' }, script: { install: [{ code: 0, output: '' }] } });
+  assert.deepEqual([withSetup.verdict, order], ['pass', ['setup-done']]);
+  assert.deepEqual(withSetup.calls.map((c) => c.command), ['install', 'ev', 'ut']);
+  order.length = 0;
+  await track({ checks: { setup: null, unit: 'ut' } });
+  assert.deepEqual(order, ['setup-done']);
+  order.length = 0;
+  const failed = await track({ checks: { setup: 'install', unit: 'ut' }, script: { install: [{ code: 1, output: 'boom' }] } });
+  assert.deepEqual([failed.verdict, order], ['fail', ['setup-done']]); // a failed setup is over too
+});
+
 test('shas must be full 40-hex ids', async () => {
   await assert.rejects(gate({ baseSha: 'main' }), /baseSha must be a full commit SHA/);
   await assert.rejects(gate({ headSha: 'b'.repeat(39) }), /headSha must be a full commit SHA/);

@@ -323,8 +323,9 @@ test('wait: a dead instance is avoided and the models it failed on cool down; ev
   const sim = simulator(p, { a: [...ok, ...ok, ...ok], b: [...ok, ...ok, ...ok], c: [...ok, ...ok, ...ok] });
   sim.dead = new Set(['pa']);
   const all = () => Object.values(sim.byUnit).flat();
-  let r = await orq(['wait'], p, sim);
-  for (let i = 0; i < 3 && !r.out.startsWith('done:'); i += 1) r = await orq(['wait'], p, sim);
+  const wide = { readMachine: () => ({ cores: 24, availableMemBytes: 16 * GIB, load1: 0 }) }; // launch ramp 3: all in one poll
+  let r = await orq(['wait'], p, sim, wide);
+  for (let i = 0; i < 3 && !r.out.startsWith('done:'); i += 1) r = await orq(['wait'], p, sim, wide);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^done: 3 units integrated at /);
   const st = await readState(p.repo);
@@ -1026,22 +1027,22 @@ test('wait: when every instance is at its limit the unit waits for the earliest 
 // v0.17.0: pressure-aware admission, the own thread's queue
 const calm = { cores: 8, availableMemBytes: 16 * GIB, load1: 0, pressure: { io: 1 } };
 
-test('wait: a machine under pressure starts nothing and says why; work goes on when the pressure drops', async (t) => {
+test('wait: a machine under memory pressure starts nothing and says why; work goes on when the pressure drops', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   const sim = simulator(p, { a: [['commit-complete']] });
-  let facts = { ...calm, pressure: { io: 72 } };
+  let facts = { ...calm, pressure: { io: 1, mem: 30 } };
   const held = await orq(['wait', '--max-seconds', '40'], p, sim, { readMachine: () => facts });
   assert.equal(held.code, 0, held.err);
   assert.deepEqual(held.out.trimEnd().split('\n'), [
     'timeout: 0 running, 0 blocked, 0 gating, 1 queued, 0 passed',
-    'waiting: 1 launches or checks wait for this machine: io pressure 72% (limit 40%)',
+    'waiting: 1 launches or checks wait for this machine: memory pressure 30% (limit 10%)',
   ]);
   assert.equal(sim.threads.size, 0);
   const self = JSON.parse(await fs.readFile(path.join(p.home, 'peers', 'self.json'), 'utf8'));
-  assert.deepEqual([self.held, self.free, self.reasons], [true, 0, ['io pressure 72% (limit 40%)']]);
-  facts = { ...calm, pressure: { io: 35 } }; // under the limit, over the release point: still held
+  assert.deepEqual([self.held, self.free, self.reasons], [true, 0, ['memory pressure 30% (limit 10%)']]);
+  facts = { ...calm, pressure: { io: 1, mem: 9.4 } }; // under the limit, over the release point: still held
   const band = await orq(['wait', '--max-seconds', '20'], p, sim, { readMachine: () => facts });
-  assert.match(band.out, /waiting: 1 launches or checks wait for this machine: io pressure 35% \(limit 40%, releases under 32%\)/);
+  assert.match(band.out, /waiting: 1 launches or checks wait for this machine: memory pressure 9% \(limit 10%, releases under 9%\)/);
   assert.equal(sim.threads.size, 0);
   facts = calm;
   const done = await orq(['wait'], p, sim, { readMachine: () => facts });
@@ -1127,6 +1128,71 @@ test('wait: a failed admission probe holds launches and gates, reports once, and
   broken = false;
   const done = await orq(['wait'], p, sim, deps);
   assert.match(done.out, /^done: 1 units integrated/);
+});
+
+test('wait: a failed probe holds unless the failed read is tagged cpu or io', async (t) => {
+  const facts = { cores: 8, availableMemBytes: 16 * GIB, load1: 0 };
+  const failing = (err) => {
+    let calls = 0;
+    return { readMachine: () => { calls += 1; if (calls > 1) throw err; return facts; } }; // prepare reads it once first
+  };
+  const cpu = await makeProject(t, [unitSpec('a')]);
+  const cpuSim = simulator(cpu, { a: [['idle']] });
+  const notHeld = await orq(['wait', '--max-seconds', '20'], cpu, cpuSim, failing(Object.assign(new Error('psi EIO'), { probe: 'cpu' })));
+  assert.equal(cpuSim.threads.size, 1, notHeld.out);
+  assert.match(notHeld.out, /note: machine admission probe failed \(psi EIO\); nothing is held/);
+  const other = await makeProject(t, [unitSpec('a')]);
+  const otherSim = simulator(other, { a: [['idle']] });
+  const held = await orq(['wait', '--max-seconds', '20'], other, otherSim, failing(new Error('sysctl ENOMEM')));
+  assert.equal(otherSim.threads.size, 0);
+  assert.match(held.out, /note: machine admission probe failed \(sysctl ENOMEM\); new work is held/);
+});
+
+test('wait: with no gateCap the gate budget follows available memory, read again on every poll', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['commit-complete']] });
+  let calls = 0;
+  const readMachine = () => { calls += 1; return { cores: 8, availableMemBytes: (calls === 1 ? 64 : 3) * GIB, load1: 0 }; };
+  await fs.mkdir(path.join(p.home, 'gate-leases'), { recursive: true });
+  await fs.writeFile(path.join(p.home, 'gate-leases', `${'0'.repeat(16)}.json`), JSON.stringify({
+    id: '0'.repeat(16), pid: process.pid, project: '/elsewhere', unit: 'x', startedAt: NOW, setupDone: true,
+  })); // another project's gate: with 3 GiB available the budget is one gate, and it is taken
+  const r = await orq(['wait', '--max-seconds', '60'], p, sim, { readMachine, isAlive: (pid) => pid === process.pid });
+  assert.match(r.out, /^timeout: 0 running, 0 blocked, 1 gating, 0 queued, 0 passed/);
+  assert.equal(unitOf(await readState(p.repo), 'a').gateStarts, 0);
+});
+
+test('wait: an unreadable gate lease is named in a note, once', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['idle']] });
+  await fs.mkdir(path.join(p.home, 'gate-leases'), { recursive: true });
+  await fs.writeFile(path.join(p.home, 'gate-leases', `${'0'.repeat(16)}.json`), '{not json');
+  const r = await orq(['wait', '--max-seconds', '40'], p, sim);
+  assert.equal(r.out.split('gate lease files in').length - 1, 1, r.out);
+  assert.match(r.out, /note: 1 gate lease files in .*gate-leases could not be read; they count against the gate cap but not the setup ramp/);
+});
+
+test('wait: an integrated unit proves its check set; a fresh checkout of the same repository and checks starts at full width', async (t) => {
+  const remote = 'https://example.invalid/proof.git';
+  const first = await makeProject(t, [unitSpec('a')], { cap: 4 });
+  sh(first.repo, 'remote', 'add', 'origin', remote);
+  const done = await orq(['wait'], first, simulator(first, { a: [['commit-complete']] }));
+  assert.match(done.out, /^done: 1 units integrated/);
+  const markers = await fs.readdir(path.join(first.home, 'proven'));
+  assert.equal(markers.length, 1);
+  const machine16 = { readMachine: () => ({ cores: 16, availableMemBytes: 16 * GIB, load1: 0 }) };
+  const launchedFirstPoll = async (checks) => {
+    // a new checkout (new path, no archive) sharing this machine's proof markers
+    const p = await makeProject(t, [unitSpec('b'), unitSpec('c')], { cap: 4, checks });
+    sh(p.repo, 'remote', 'add', 'origin', remote);
+    await fs.mkdir(path.join(p.home, 'proven'));
+    await fs.copyFile(path.join(first.home, 'proven', markers[0]), path.join(p.home, 'proven', markers[0]));
+    const sim = simulator(p, {});
+    await orq(['wait', '--max-seconds', '1'], p, sim, machine16);
+    return Object.keys(sim.byUnit).sort();
+  };
+  assert.deepEqual(await launchedFirstPoll({}), ['b', 'c']);
+  assert.deepEqual(await launchedFirstPoll({ unit: 'true' }), ['b']); // other checks: an unproven check set, one unit first
 });
 
 test('wait: disk hold prevents new unit and final gates at their actual start boundaries', async (t) => {
