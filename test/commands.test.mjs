@@ -385,6 +385,27 @@ test('plan check: no warning for a finished unit; the shape of what is left is p
   assert.match(lines[3], /^warning: the 3 units still to run form one chain, so they run one at a time/);
 });
 
+test('plan check: a dropped unit frees its paths for a new unit', async () => {
+  const s = await setup();
+  const unit = (id, paths) => ({ id, title: id, job: 'implement', paths, evidence: 'npm test', order: `.orq/units/${id}/order.md` });
+  for (const id of ['a', 'b']) {
+    await fs.mkdir(path.join(s.cwd, `.orq/units/${id}`), { recursive: true });
+    await fs.writeFile(path.join(s.cwd, `.orq/units/${id}/order.md`), 'x\n');
+  }
+  await fs.writeFile(path.join(s.cwd, '.orq/plan.json'), JSON.stringify({ goal: 'g', units: [unit('a', ['src/**']), unit('b', ['src/x.js'])] }));
+  const overlap = await orq(['plan', 'check'], s);
+  assert.equal(overlap.code, 4);
+  assert.match(overlap.out, /units a and b may run in parallel but their paths overlap/);
+  const events = [
+    { type: 'plan-started', unit: null, at: 1, planId: 'p', baseSha: 'a'.repeat(40), integrationBranch: 'orq/p/integration', goal: 'g' },
+    { type: 'dropped', unit: 'a', at: 2 },
+  ];
+  await fs.writeFile(path.join(s.cwd, '.orq/ledger.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  const r = await orq(['plan', 'check'], s);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /plan ok: 2 units/);
+});
+
 test('route explains the outcome record: score and attempts, and demoted', async () => {
   const s = await setup();
   const results = (n, pass) => Array.from({ length: n }, (_, i) => ({ at: NOW, pass: i < pass }));
