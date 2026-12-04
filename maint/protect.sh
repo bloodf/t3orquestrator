@@ -6,7 +6,8 @@
 #   under_kept PATH  true when PATH is, or is under, a kept path or a maint-skip match, or is inside a repository
 #   protected PATH   true when PATH must stay: it is, is under, or holds a kept path; it matches a maint-skip glob, is
 #                    under one, or holds a match; it is or holds a git repository or worktree (.git); a process holds
-#                    it or something in it.
+#                    it or something in it (an open file, working directory, memory map, start argument, or a unix
+#                    socket bound by path in /proc/net/unix).
 #
 # $T3ORQ_HOME/maint-skip: one shell glob per line, matched against real paths (for example */t3-home.backup-*).
 
@@ -118,13 +119,24 @@ protect_init() {
       echo 'process census omitted the cleanup process' > "$PROTECT_WORK/keep.err"
       return 1
     fi
-    while IFS= read -r p; do
-      find "$p/fd" -mindepth 1 -maxdepth 1 -type l -exec readlink {} + 2>/dev/null
-      readlink "$p/cwd" 2>/dev/null
-      awk '{print $6}' "$p/maps" 2>/dev/null
-    done < "$PROTECT_WORK/processes" | grep '^/' | sort -u > "$PROTECT_WORK/busy"
+    {
+      while IFS= read -r p; do
+        find "$p/fd" -mindepth 1 -maxdepth 1 -type l -exec readlink {} + 2>/dev/null
+        readlink "$p/cwd" 2>/dev/null
+        awk '{print $6}' "$p/maps" 2>/dev/null
+        tr '\000' '\n' < "$p/cmdline" 2>/dev/null # a path a process was started with
+      done < "$PROTECT_WORK/processes"
+      # unix sockets bound by path: a listening socket shows in fd/ only as socket:[inode]
+      awk 'NR > 1 && $8 ~ /^\// { print $8 }' /proc/net/unix 2>/dev/null
+      unix_sockets_test
+    } | sed 's/ (deleted)$//' | grep '^/' | sort -u > "$PROTECT_WORK/busy"
   else
-    lsof -n -u "$_me" -F n 2>/dev/null | sed -n 's/^n//p' | grep '^/' | sort -u > "$PROTECT_WORK/busy"
+    {
+      lsof -n -u "$_me" -F n 2>/dev/null | sed -n 's/^n//p'
+      # paths processes were started with; /tmp is /private/tmp here, and lsof names the real path
+      ps -axww -o args= 2>/dev/null | tr ' ' '\n' | awk '/^\// { print; if ($0 ~ /^\/tmp\//) print "/private" $0 }'
+      unix_sockets_test
+    } | grep '^/' | sort -u > "$PROTECT_WORK/busy"
   fi
   # what orq must keep: leased projects, worktrees of leased and working threads (given raw and real)
   if [ -n "${ORQ:-}" ]; then
@@ -247,6 +259,13 @@ override_roots() {
     case "$_x" in */..|*/../*|*/.|*/./*) exit 1 ;; esac # no way out of the area by name
     case "$_x" in "$_area"/?*|"$_ra"/?*) printf '%s\n' "$_x" ;; *) exit 1 ;; esac
   done
+}
+
+# Tests only (ORQ_MAINT_TEST=1): the socket paths of ORQ_MAINT_TEST_NET_UNIX, a file in /proc/net/unix's format, as
+# if bound now. Prints nothing otherwise.
+unix_sockets_test() {
+  [ "${ORQ_MAINT_TEST:-}" = 1 ] && [ -n "${ORQ_MAINT_TEST_NET_UNIX:-}" ] || return 0
+  awk 'NR > 1 && $8 ~ /^\// { print $8 }' "$ORQ_MAINT_TEST_NET_UNIX" 2>/dev/null
 }
 
 # Tests only: stop between validating a root and deleting in it, until the test says go (ORQ_MAINT_TEST_PAUSE).

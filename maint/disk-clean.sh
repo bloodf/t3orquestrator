@@ -3,7 +3,9 @@
 # by `orq wait` when a disk runs low.
 #
 # Deletes a top-level entry of a temp root only when it is owned by this user, it and everything inside are untouched
-# for $AGE minutes, it holds no socket, and protect.sh does not protect it: not kept by `orq maint keep` (leased
+# for $AGE minutes, it holds no socket, FIFO or device file at any depth, its name is not a session or runtime dir
+# (tmux, systemd, X11, ssh, snap, fonts, T3's effect-proxy spawn socket, t3*, tsx, Claude, Node/V8 compile caches,
+# Chrome, VS Code, PostgreSQL, *.sock), and protect.sh does not protect it: not kept by `orq maint keep` (leased
 # projects, worktrees of leased threads and of T3 threads at work), not matching or holding a maint-skip glob, not a
 # git repository or worktree and holding none, held by no process. Paths are compared by their real paths. When the
 # keep list cannot be learned, nothing is deleted.
@@ -12,7 +14,7 @@
 # it made, knowing their leases and saving uncommitted work first.
 #
 #   DRY=1        print what would go (du -sk); change nothing at all
-#   AGE          minutes a temp entry must be idle (default 360)
+#   AGE          minutes a temp entry must be idle (default 180)
 #   ORQ          the orq command (default: node <kit>/bin/orq.mjs)
 #   MAINT_TEMP_ROOTS  tests only (ORQ_MAINT_TEST=1, every root inside ORQ_MAINT_TEST_AREA): space-separated temp roots
 #                     instead of the built-in list; set any other way, the script deletes nothing. MAINT_DOCKER=1 explicitly opts into Docker pruning
@@ -28,7 +30,7 @@ fi
 
 KIT=$(cd "$(dirname "$0")/.." && pwd)
 . "$KIT/maint/protect.sh"
-AGE=${AGE:-360}
+AGE=${AGE:-180}
 DRY=${DRY:-}
 ORQ_HOME=${T3ORQ_HOME:-$HOME/.t3orq}
 LOG=${LOG:-$ORQ_HOME/maint.log}
@@ -51,11 +53,13 @@ clean_root() {
   find -P "$r" -mindepth 1 -maxdepth 1 -user "$me" -mmin +"$AGE" ! -path "$CTRL_GLOB" 2>/dev/null | while IFS= read -r e; do
     safe_under "$e" "$r" || continue # never a split line, never outside the root
     case "$(basename "$e")" in
-      PostgreSQL.*|tmux-*|systemd-private-*|.X11-unix|.ICE-unix|.font-unix|snap-private-tmp|ssh-*|diskclean.*|com.apple.*|launchd*|*.sock) continue ;;
+      PostgreSQL.*|tmux-*|systemd-*|.X*|.ICE*|.font*|snap*|ssh-*|diskclean.*|tmpchurn.*|com.apple.*|launchd*|*.sock) continue ;;
+      effect-proxy-*|t3*|tsx-*|claude-*|node-compile-cache*|v8-compile-cache*|.com.google*|vscode-*) continue ;;
     esac
-    [ -S "$e" ] && continue
+    [ -S "$e" ] || [ -p "$e" ] || [ -c "$e" ] || [ -b "$e" ] && continue
     if [ -d "$e" ] && [ ! -L "$e" ]; then
-      [ -n "$(find "$e" -type s -print -quit 2>/dev/null)" ] && continue
+      # a socket, FIFO or device anywhere inside: a live server may use it (T3's spawn proxy socket shows in no fd/)
+      [ -n "$(find "$e" \( -type s -o -type p -o -type c -o -type b \) -print -quit 2>/dev/null)" ] && continue
       [ -n "$(find "$e" -mmin -"$AGE" -print -quit 2>/dev/null)" ] && continue
     fi
     protected "$e" && continue
@@ -75,7 +79,8 @@ clean_root() {
     if [ "$#" -gt 0 ]; then set -- "$@" -o; fi
     set -- "$@" -path "$lit" -o -path "$lit/*"
   done < "$work/approved"
-  find -P "$r" -xdev -mindepth 1 -depth \( "$@" \) -delete 2>/dev/null
+  # a permission error deletes less, never stops the run: counted for the log line
+  find -P "$r" -xdev -mindepth 1 -depth \( "$@" \) -delete 2>> "$work/delete.err"
 }
 
 before=$(df -Pk "$HOME" | awk 'NR==2{print $4}')
@@ -103,18 +108,6 @@ while IFS= read -r r; do
   [ -n "$r" ] && clean_root "$r"
 done < "$work/roots"
 
-# Top-level entries of the system temp dirs idle over 3 hours that no live process references (orq maint tmp-sweep).
-# Never with test roots: it sweeps the real temp dirs.
-if [ -z "${MAINT_TEMP_ROOTS:-}" ]; then
-  if [ -n "${ORQ:-}" ]; then
-    # shellcheck disable=SC2086 # ORQ is a command with its arguments, as in protect.sh
-    sweep=$($ORQ maint tmp-sweep ${DRY:+--dry-run} 2>&1)
-  else
-    sweep=$(node "$KIT/bin/orq.mjs" maint tmp-sweep ${DRY:+--dry-run} 2>&1)
-  fi
-  if [ -n "$DRY" ]; then echo "$sweep"; else mkdir -p "$(dirname "$LOG")" && echo "$sweep" >> "$LOG"; fi
-fi
-
 # Docker: build cache older than a day and dangling images. Tagged images (rollback copies), containers and volumes
 # are never touched.
 if [ -z "$DRY" ] && [ "${MAINT_DOCKER:-0}" = 1 ] && command -v docker >/dev/null 2>&1; then
@@ -123,5 +116,6 @@ if [ -z "$DRY" ] && [ "${MAINT_DOCKER:-0}" = 1 ] && command -v docker >/dev/null
 fi
 
 after=$(df -Pk "$HOME" | awk 'NR==2{print $4}')
-line=$(stamp "freed=$(( (after - before) / 1048576 ))G avail=$(( after / 1048576 ))G")
+denied=$(grep -c -e 'Permission denied' -e 'Operation not permitted' "$work/delete.err" 2>/dev/null || true)
+line=$(stamp "freed=$(( (after - before) / 1048576 ))G avail=$(( after / 1048576 ))G denied=${denied:-0}")
 if [ -n "$DRY" ]; then echo "$line"; else mkdir -p "$(dirname "$LOG")" && echo "$line" >> "$LOG" && echo "$line"; fi

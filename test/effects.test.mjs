@@ -1725,7 +1725,7 @@ test('launch: the work order carries ORQ_TMP, a dir under .orq/tmp made before t
   const dir = workerTmpDir(s.p.repo, 'a', 1);
   assert.equal(dir, path.join(s.p.repo, '.orq', 'tmp', 'a-a1'));
   assert.ok(o.message.includes(`$ORQ_TMP (${dir})`), o.message);
-  assert.ok(o.message.includes(`export ORQ_TMP='${dir}' TMPDIR='${dir}'`), o.message);
+  assert.ok(o.message.includes(`export ORQ_TMP='${dir}'; export TMPDIR="$ORQ_TMP"`), o.message);
   assert.ok(fsSync.statSync(dir).isDirectory());
   await fs.mkdir(path.join(s.p.repo, '.orq', 'tmp', 'a-2'));
   await fs.mkdir(path.join(s.p.repo, '.orq', 'tmp', 'ab-a1')); // another unit's: stays
@@ -1735,12 +1735,12 @@ test('launch: the work order carries ORQ_TMP, a dir under .orq/tmp made before t
   assert.deepEqual(await fs.readdir(path.join(s.p.repo, '.orq', 'tmp')), ['ab-a1']);
 });
 
-test('launch: a start T3 refused before any thread existed cools no provider; "no thread was created" releases the reservation', async (t) => {
+test('launch: a start T3 refused before any thread existed cools no provider; only T3\'s "no thread" words release the reservation', async (t) => {
   for (const [text, released] of [
     ['thread start failed (exit 1): ThreadLaunchNotRepositoryError: Project /x is not a Git repository. No thread was created', true],
-    ['thread start failed (exit 1): Workspace preparation failed during provision worktree', true],
-    ['thread start failed (exit 1): Failed to spawn Git process', true],
-    ['thread start failed (exit 1): RPC transport closed', false],
+    ['thread start failed (exit 1): Workspace preparation failed during provision worktree', false],
+    ['thread start failed (exit 1): Failed to spawn Git process', false],
+    ['thread start failed (exit 1): RpcClientError: transport closed', false],
   ]) {
     const s = await setup(t, [unitSpec('a')]);
     s.fx.t3 = { startThread: () => { throw new Error(text); } };
@@ -1751,12 +1751,47 @@ test('launch: a start T3 refused before any thread existed cools no provider; "n
     assert.equal(u.state, 'queued', text);
     assert.equal(u.providerFailures, 0, text);
     assert.deepEqual(u.failedKeys, [], text);
-    const pending = (await leasesOf(s.p)).filter((l) => l.startPending);
-    assert.equal(pending.length, released ? 0 : 1, text); // a transport failure may still have made a thread: kept
+    // a workspace, git or transport failure may come after T3 made the thread: the start stays uncertain
+    assert.equal((await leasesOf(s.p)).filter((l) => l.startPending).length, released ? 0 : 1, text);
+    assert.equal(u.startRefusals ?? 0, released ? 1 : 0, text);
+    assert.deepEqual(u.used, released ? [] : ['pa::m2'], text); // no launch recorded for a proven non-start
   }
-  // a provider's own refusal still cools its model
+  // a provider's own refusal, even one relaying a network error, still cools its model
+  for (const text of ['thread start failed (exit 1): boom', 'thread start failed (exit 1): codex: request failed: ECONNRESET']) {
+    const s = await setup(t, [unitSpec('a')]);
+    s.fx.t3 = { startThread: () => { throw new Error(text); } };
+    await s.act(launchA());
+    assert.ok((await registryOf(s.p)).models['pa::m2'].cooldownUntil > NOW, text);
+  }
+});
+
+test('launch: a no-thread refusal that repeats reaches a judgment instead of looping', async (t) => {
   const s = await setup(t, [unitSpec('a')]);
-  s.fx.t3 = { startThread: () => { throw new Error('thread start failed (exit 1): boom'); } };
+  s.fx.t3 = { startThread: () => { throw new Error('thread start failed (exit 1): No thread was created'); } };
+  for (let i = 0; i < 3; i++) await s.act(launchA());
+  assert.equal(unitOf(await readState(s.p.repo), 'a').startRefusals, 3);
+  const r = tick({
+    plan: s.run.plan, state: await readState(s.p.repo), threads: {}, registry: await registryOf(s.p),
+    rules: JSON.parse(await fs.readFile(new URL('../playbook/routing.json', import.meta.url))), leases: [], cap: 2, gates: {}, config: {}, now: NOW,
+  });
+  const judged = r.events.find((e) => e.type === 'needs-judgment');
+  assert.match(judged?.reason ?? '', /^T3 refused to start its thread 3 times: .*No thread was created/);
+});
+
+test('cleanup: a dropped unit keeps its temp dirs while any lease names it; a killed gate\'s dir goes after a day', async (t) => {
+  const { cleanAll } = await import('../lib/cleanup.mjs');
+  const s = await setup(t, [unitSpec('a')]);
   await s.act(launchA());
-  assert.ok((await registryOf(s.p)).models['pa::m2'].cooldownUntil > NOW);
+  await append(s, { type: 'dropped', unit: 'a' });
+  const tmp = path.join(s.p.repo, '.orq', 'tmp');
+  const old = (NOW - 2 * 24 * 60 * 60_000) / 1000;
+  for (const n of ['b-1', 'c-1']) await fs.mkdir(path.join(tmp, n, 'x'), { recursive: true });
+  for (const p of ['b-1/x', 'b-1']) await fs.utimes(path.join(tmp, p), old, old);
+  const fx = { ...s.fx, cleanup: true };
+  await cleanAll(fx, { threads: [], measure: false });
+  // its abandoned or live worker lease still names it: kept; an old gate dir nobody leases: gone; a recent one stays
+  assert.deepEqual((await fs.readdir(tmp)).sort(), ['a-a1', 'c-1']);
+  await removeLease(path.join(s.p.home, 'leases'), 'th1', { terminal: { id: 'th1', status: 'completed', updatedAt: NOW } });
+  await cleanAll(fx, { threads: [], measure: false });
+  assert.deepEqual(await fs.readdir(tmp), ['c-1']);
 });

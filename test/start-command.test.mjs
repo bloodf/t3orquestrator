@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeProject, unitSpec } from './support/project.mjs';
+import { commitOn, makeProject, sh, unitSpec } from './support/project.mjs';
 import { start } from '../lib/commands/start.mjs';
 import { writeLease, listLeases } from '../lib/leases.mjs';
 import { leasesDir } from '../lib/paths.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { commit } from '../lib/ledger.mjs';
+import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import { readJson, writeJsonAtomic } from '../lib/store.mjs';
 import { NATIVE_REFUSAL_VERSION } from '../lib/native-start-refusal.mjs';
 
@@ -65,6 +65,29 @@ test('start release: frees a pending start T3 never made once it is 10 minutes o
   const events = (await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual([events.at(-1).type, events.at(-1).reservation], ['start-released', intent.threadId]);
   await assert.rejects(start(['release', intent.threadId], ctx(Date.now())), /not owned/);
+});
+
+test('start release: refuses when the launch branch has commits past its base; a release takes the key out of the authors', async (t) => {
+  for (const ahead of [true, false]) {
+    const p = await makeProject(t, [unitSpec('a')]);
+    const at = Date.now() - 20 * 60_000;
+    await commit(p.repo, () => [
+      { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+      { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: null, instance: 'p', model: 'm', key: 'p::m', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+      { type: 'thread-ended', unit: 'a', at, status: 'start-failed' },
+    ]);
+    sh(p.repo, 'branch', 'orq/test/a-a1', p.baseSha); // made by T3
+    if (ahead) await commitOn(p.repo, 'orq/test/a-a1', { 'a.txt': 'A\n' }); // and something ran in it
+    const intent = { threadId: 'reserve-2-project-a-a1', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true };
+    await writeLease(leasesDir(p.env), intent);
+    const ctx = { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3: { listThreads: () => [] } } };
+    if (ahead) {
+      await assert.rejects(start(['release', intent.threadId], ctx), /branch orq\/test\/a-a1 has commits past its base/);
+      continue;
+    }
+    assert.equal(await start(['release', intent.threadId], ctx), 0);
+    assert.deepEqual(unitOf(await readState(p.repo), 'a').used, []);
+  }
 });
 
 test('locally retired model refuses reservation before dispatch', async (t) => {

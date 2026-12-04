@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -338,6 +339,52 @@ test('disk-clean deletes old scratch only: never a repository, a kept path reach
   assert.ok(fs.existsSync(w.worktree));
   assert.match(git(w.repo, 'worktree', 'list'), /wt-idle/);
   assert.match(fs.readFileSync(path.join(w.orqHome, 'maint.log'), 'utf8'), /disk-clean freed=/);
+});
+
+test('disk-clean keeps temp entries holding a socket or FIFO, bound in /proc/net/unix, named as runtime dirs, or with anything recent inside', async (t) => {
+  const w = world(t);
+  const at = (p) => path.join(w.temp, p);
+  // T3's spawn proxy: a listening socket deep inside an old dir (it shows in no process's fd/ as a path)
+  mkOld(at('proxy-sock/deep/keep'));
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(at('proxy-sock/deep/s'), resolve));
+  t.after(() => server.close());
+  mkOld(at('old-fifo/x'));
+  assert.equal(spawnSync('mkfifo', [at('old-fifo/pipe')]).status, 0);
+  mkOld(at('bound/f'));
+  const netUnix = path.join(w.dir, 'net-unix');
+  fs.writeFileSync(netUnix, `Num       RefCount Protocol Flags    Type St Inode Path\n0000: 00000002 00000000 00010000 0001 01 4242 ${fs.realpathSync(at('bound'))}/server.sock\n0000: 00000002 00000000 00010000 0001 01 4243 @abstract\n`);
+  for (const name of ['effect-proxy-abc', 't3-home', 'tsx-501', 'claude-501', 'vscode-ipc', '.com.google.Chrome.x', 'v8-compile-cache-501', 'node-compile-cache', '.X11-unix']) mkOld(at(`${name}/f`));
+  mkOld(at('half-recent/old'));
+  fs.writeFileSync(at('half-recent/new'), 'now'); // everything inside must be idle too
+  age(at('half-recent'));
+  for (const d of ['proxy-sock/deep', 'proxy-sock', 'old-fifo', 'bound']) age(at(d));
+  const r = w.run('disk-clean.sh', { ORQ_MAINT_TEST_NET_UNIX: netUnix });
+  assert.equal(r.status, 0, r.stderr);
+  for (const kept of ['proxy-sock/deep/s', 'old-fifo/pipe', 'bound/f', 'effect-proxy-abc', 't3-home', 'tsx-501', 'claude-501', 'vscode-ipc', '.com.google.Chrome.x', 'v8-compile-cache-501', 'node-compile-cache', '.X11-unix', 'half-recent/old']) {
+    assert.ok(fs.existsSync(at(kept)), kept);
+  }
+  assert.equal(fs.existsSync(at('old-scratch')), false);
+});
+
+test('disk-clean tolerates permission errors: the run finishes and the log counts them', (t) => {
+  const w = world(t);
+  const locked = path.join(w.temp, 'old-locked');
+  mkOld(path.join(locked, 'sub', 'f'));
+  fs.chmodSync(path.join(locked, 'sub'), 0o500); // its file cannot be unlinked
+  age(path.join(locked, 'sub'));
+  age(locked);
+  const r = w.run('disk-clean.sh');
+  const left = fs.existsSync(path.join(locked, 'sub', 'f'));
+  fs.chmodSync(path.join(locked, 'sub'), 0o700); // before the temp dir is removed
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.existsSync(path.join(w.temp, 'old-scratch')), false); // the rest still goes
+  const log = fs.readFileSync(path.join(w.orqHome, 'maint.log'), 'utf8');
+  if (process.getuid() === 0) assert.match(log, /denied=\d+/); // root ignores the mode
+  else {
+    assert.match(log, /denied=[1-9]/);
+    assert.ok(left);
+  }
 });
 
 test('disk-clean and tmp-churn fail closed: when the keep list cannot be learned nothing is deleted', (t) => {
