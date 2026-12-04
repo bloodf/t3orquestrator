@@ -89,6 +89,10 @@ test('start release: a later thread of another unit (branch from thread show, or
   // no branch yet and this unit's own title, or no title: may be its own
   await assert.rejects(run([{ ...later, title: unitTitle(unitSpec('a')) }], {}), /refused: T3 thread th7/);
   await assert.rejects(run([later], {}), /refused: T3 thread th7/);
+  // shown whatever its instance and model: a thread on another model on this unit's launch branch may be its own
+  await assert.rejects(run([{ ...later, instance: 'q', model: 'z' }], { th7: 'orq/test/a-a2-l3' }), /refused: T3 thread th7/);
+  // only the exact launch branch shape: a branch of unit "a-b", or not under this plan's orq/test, is another's
+  assert.equal(await run([later, { ...later, id: 'th9' }], { th7: 'orq/test/a-b-a1', th9: 'orq/other/a-a1' }), 0);
   // another unit's branch, and another unit's title with no branch yet: released
   assert.equal(await run([later, { ...later, id: 'th8', title: unitTitle(b) }], { th7: 'orq/test/library-compatibility-boundaries-a1' }), 0);
   assert.deepEqual(await listLeases(leasesDir(p.env)), []);

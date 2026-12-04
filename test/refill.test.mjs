@@ -9,11 +9,12 @@ import { run } from '../lib/cli.mjs';
 import { registerProject } from '../lib/claims.mjs';
 import { inboxCount } from '../lib/commands/inbox.mjs';
 import {
-  EXCLUDE_WORDS, issueTitle, looksExcluded, pickIssues, readStarvation,
+  issueTitle, looksExcluded, pickIssues, readStarvation,
 } from '../lib/refill.mjs';
 import { issuesOf } from '../lib/ship.mjs';
 import { defaultExec as defaultGitExec } from '../lib/git.mjs';
 import { strayFiles } from '../lib/strays.mjs';
+import { EXCLUDE_WORDS } from '../lib/config.mjs';
 import {
   makeProject, unitSpec, sh, REGISTRY,
 } from './support/project.mjs';
@@ -381,6 +382,12 @@ test('config: backlog is validated and settable as JSON', async (t) => {
     assert.notEqual(unlabeled.code, 0);
     assert.match(unlabeled.out, /backlog needs labels: only issues carrying every listed label are promoted; label issues you vetted as implementable on this machine/);
   }
+  // a vetting label that names an excluded word would exclude every issue it vets
+  for (const value of ['{"source":"github-issues","labels":["owner: approved"]}', '{"source":"github-issues","labels":["ok-infra"],"exclude":["infra"]}']) {
+    const excluded = await orq(['config', 'set', 'backlog', value], p);
+    assert.notEqual(excluded.code, 0);
+    assert.match(excluded.out, /backlog: label "[^"]+" names an excluded word/);
+  }
   const bad = await orq(['config', 'set', 'backlog', '{"source":"jira"}'], p);
   assert.notEqual(bad.code, 0);
   assert.match(bad.out, /backlog must be null or/);
@@ -413,11 +420,21 @@ test('backlog: epics and non-code issues are never promoted', async (t) => {
     issue(1, ['ready'], 'b', { sub_issues_summary: { total: 3, completed: 0 } }),
     issue(2, ['ready', 'Epic']), issue(3, ['ready'], 'b', { title: 'Tracking: v2 rollout' }),
     issue(4, ['ready', 'needs-owner']), issue(5, ['ready', 'infra']), issue(6, ['ready'], 'b', { sub_issues_summary: { total: 0 } }),
-    issue(7, ['ready', 'type: question']),
+    issue(7, ['ready', 'type: question']), issue(8, ['ready'], 'b', { type: { name: 'Epic' } }),
   ]);
   await orq(['pump'], p, { exec: fakeT3(p).exec, ghExec: gh.exec });
   assert.deepEqual((await readPlan(p)).units.map((u) => u.id), ['a', 'issue-6']);
   assert.ok(EXCLUDE_WORDS.includes('umbrella'));
-  assert.equal(looksExcluded({ title: 'META: cleanup', labels: [] }), true);
-  assert.equal(looksExcluded({ title: 'Fix metadata parsing', labels: [] }), false); // whole words only
+});
+
+test('looksExcluded: titles only by an epic marker; labels by word, plural, split on -; the vetting labels never', () => {
+  const t = (title) => looksExcluded({ title, labels: [] });
+  for (const title of ['META: cleanup', '[Epic] v2', 'Epics: all of Q1', '[tracking] rollout', 'Umbrella: auth']) assert.equal(t(title), true, title);
+  for (const title of ['Add meta tags', 'Fix owner check', 'Tracking pixel fires twice', 'Request blocked by rate limiter', 'Fix metadata parsing']) assert.equal(t(title), false, title);
+  const l = (labels, backlog) => looksExcluded({ title: 'x', labels }, backlog);
+  for (const label of ['epics', 'Questions', 'on-hold', 'status: on-hold', 'blocked-upstream', 'needs-owner', 'owners']) assert.equal(l([label]), true, label);
+  for (const label of ['bug', 'metadata', 'ownership']) assert.equal(l([label]), false, label);
+  assert.equal(l(['owner: approved'], { labels: ['owner: approved'] }), false); // the backlog's own vetting label
+  assert.equal(l(['owner: approved', 'blocked'], { labels: ['owner: approved'] }), true);
+  assert.equal(l(['infra'], { exclude: ['infra'] }), true);
 });

@@ -10,7 +10,7 @@ import { threadNeverRan } from '../lib/never-ran.mjs';
 import { observeThreads } from '../lib/wait-threads.mjs';
 
 const thread = (id, over = {}) => ({
-  id, projectId: 'p', status: 'failed', instance: 'g', model: 'm', itemCount: 1, updatedAt: 1, pending: 0, worktreePath: null, branch: null, title: null, ...over,
+  id, projectId: 'p', status: 'failed', instance: 'g', model: 'm', itemCount: 1, updatedAt: 1, pending: 0, runCount: 1, worktreePath: null, branch: null, title: null, ...over,
 });
 const idle = (id) => ({ thread: thread(id), messages: [{ role: 'user', text: 'order' }], worktreeKnown: true, runs: [{ startedAt: null, executedModel: null }] });
 
@@ -77,7 +77,7 @@ test('orq wait: a stopped thread that never ran carries its proof to tick; one t
   const state = { units: { a: u } };
   const plan = { units: [{ id: 'a' }] };
   const observe = (shown) => observeThreads({ cwd: p.repo, now: () => 1, t3: { showThread: () => shown } }, plan, state, [thread('th')]).th;
-  assert.deepEqual(observe(idle('th')).neverRan, { status: 'failed', worktreePath: null, messages: 1, runs: 1, branch: 'missing' });
+  assert.deepEqual(observe(idle('th')).neverRan, { status: 'failed', worktreePath: null, messages: 1, runCount: 1, runs: 1, branch: 'missing' });
   assert.equal(observe({ ...idle('th'), runs: [{ startedAt: 'x' }] }).neverRan, undefined);
 });
 
@@ -90,4 +90,9 @@ test('threadNeverRan: only a stopped thread with no worktree, no reply and no st
   assert.equal(threadNeverRan({ ...idle('x'), thread: thread('x', { worktreePath: '/w' }) }), null);
   assert.equal(threadNeverRan({ ...idle('x'), thread: thread('x', { status: 'running' }) }), null);
   assert.equal(threadNeverRan({ ...idle('x'), messages: [{ role: 'user' }, { role: 'assistant' }] }), null);
+  // more runs than orders sent: it replied once (out of the window) and then failed; unknown runCount proves nothing
+  assert.equal(threadNeverRan({ ...idle('x'), thread: thread('x', { runCount: 2 }) }), null);
+  assert.equal(threadNeverRan({ ...idle('x'), thread: thread('x', { runCount: null }) }), null);
+  assert.ok(threadNeverRan({ ...idle('x'), thread: thread('x', { runCount: 2 }), messages: [{ role: 'user' }, { role: 'user' }] }));
+  assert.equal(threadNeverRan({ ...idle('x'), messages: [] }), null);
 });
