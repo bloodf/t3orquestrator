@@ -52,7 +52,7 @@ test('init: prints facts, writes config, hints at sync', async () => {
   const r = await orq(['init'], s);
   assert.equal(r.code, 0, r.err);
   const lines = r.out.trim().split('\n');
-  assert.match(lines[0], /^t3=v1\.2\.3 cap=5 kit=([0-9a-f]{12}|unknown)$/);
+  assert.match(lines[0], /^t3=v1\.2\.3 cap=6 kit=([0-9a-f]{12}|unknown)$/);
   assert.equal(lines[1], 'slots: judge=self memory=file code-index=search git-host=gh');
   assert.equal(lines[2], 'checks: setup=pnpm install --frozen-lockfile full=pnpm run test');
   assert.equal(lines[3], 'autonomy=unset questions=auto');
@@ -163,7 +163,7 @@ test('init: no usable t3 records null and is not an error', async () => {
   const s = await setup();
   const r = await orq(['init'], s, { deps: { exec: () => ({ code: 1, stdout: '', stderr: 'nope' }) } });
   assert.equal(r.code, 0);
-  assert.match(r.out, /^t3=missing cap=5 kit=/);
+  assert.match(r.out, /^t3=missing cap=6 kit=/);
   assert.equal((await read(path.join(s.cwd, '.orq/config.json'))).t3, null);
   const thrown = await orq(['init'], s, { deps: { exec: () => { throw new Error('failed to run t3'); } } });
   assert.match(thrown.out, /^t3=missing/);
@@ -254,4 +254,15 @@ test('P1: each orchestrator thread has its own playbook record; at most 10 are k
   const { playbooks: _drop, ...old } = cfg;
   await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ ...old, playbook: { hash: cfg.playbooks.t11.hash } }));
   assert.doesNotMatch((await orq(['status'], s, as(null))).out, /playbook:/);
+});
+
+test('init: the cap it prints counts the threads already running', async () => {
+  const { writeLease } = await import('../lib/leases.mjs');
+  const s = await setup();
+  for (const id of ['t1', 't2']) {
+    await writeLease(path.join(s.home, 'leases'), { threadId: id, project: s.cwd, unit: id, instance: 'i', model: 'm', startedAt: NOW, heartbeatAt: NOW });
+  }
+  const r = await orq(['init'], s);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^t3=v1\.2\.3 cap=8 kit=/); // 2 running + 12 GiB / 2 GiB
 });

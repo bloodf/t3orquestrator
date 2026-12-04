@@ -89,4 +89,4 @@ $ orq route --job review --author-tier 3 --author-family family-a
 1 provider-b model-next tier=4 family=family-b unconfirmed
 ```
 
-A model shows `confirmed` once it has passed a gate, or once `orq sync` has found a completed thread on it in this project. If `provider-a` failed twice in a row, it would cool down. `orq instance list` would then show `cooldown_until=<time>`, and its models would drop out of these lists until then.
+A model shows `confirmed` once it has passed a gate, or once `orq sync` has found a completed thread on it in this project. If `provider-a` refused a thread with a quota limit or a sign-out, it would cool down. `orq instance list` would then show `cooldown_until=<time>`, and its models would drop out of these lists until then.

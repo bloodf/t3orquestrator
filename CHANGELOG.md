@@ -12,10 +12,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux `io` pressure is read from the PSI `full` line (every task stalled) instead of `some`, with a default limit of 20 (was 40); `cpu` and `mem` keep `some` (memory `full` stays near 0 until the machine thrashes) and the default `release` 0.9 (was 0.8).
 - A failed admission probe still holds new work, except a failure tagged as a cpu or io read.
 - The start-one-unit-first guard is keyed by the check set, not the checkout: integrating a unit writes `~/.t3orq/proven/<sha256>` over the `origin` URL, `checks.setup`, `checks.unit` and every tracked lockfile, `package.json`, `.npmrc` and `pnpm-workspace.yaml` (by path and blob id, `bun.lock` included), keyed by the integrated tree. A unit that changed one of them or a file `checks.setup` names, or whose gated commit has other dependency files than the integrated head, writes none. A fresh clone or worktree of a proven project starts at full width; an unproven check set still starts one unit first.
+- Author concurrency follows the machine and the providers instead of constants. The machine cap is the active leases plus available memory / 2 GiB, recomputed on every `orq wait` poll, with no upper clamp of 8 and no load penalty; an explicit `cap` still overrides. The override note is gone.
+- `perInstanceLimit` has no default. A refusal whose text names concurrency (`too many concurrent requests`, `maximum number of parallel sessions`, …) and no quota, covering the whole instance while `n` threads run on it (Codex turn errors from T3's provider log included), limits it to `n - 1`; with one thread running nothing is learned. The learned limit holds 6 hours after the last refusal, then rises by one every 30 minutes without one until it is back where it was refused, and is gone. Quotas, plain rate limits and overloaded providers (503/529) learn no limit. Unit relaunches and review replacements go to another instance first. A user-set limit always wins. A wanted tier merely at its limit no longer blocks a lower-tier fallback on another instance, except for `always` jobs, which run over the limit instead.
+- **Migration:** a machine whose `~/.t3orq/config.json` stores `perInstanceLimit: 2` from the old default keeps that fixed limit. Clear it with `orq config set --machine perInstanceLimit null`.
+- `usageThreshold` defaults to 100: a model waits only for a used-up window. Configured `usageThreshold`/`usageThresholds` still apply.
+- An unrecognised failure cools only the model, never its instance, and backoff stops at 30 minutes (was 5 hours). Limit and sign-out refusals still cool the instance.
 
 ### Removed
 
 - The gate-backlog launch stop (new units waiting while more than twice `gateConcurrency` units waited for checks).
+
+### Fixed
+
+- `orq config set --machine resourceBudget` refuses `requireEnforcement: true`: no platform can enforce it, so it held every launch forever. A config that already stores it still loads; `status` reports the budget pending.
 
 ### Added
 

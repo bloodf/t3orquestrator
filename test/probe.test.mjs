@@ -7,54 +7,28 @@ import {
 const GIB = 1024 ** 3;
 const base = { cores: 8, availableMemBytes: 16 * GIB, load1: 0 };
 
-test('computeCap: cpu bound is cores/2', () => {
-  const r = computeCap({ ...base, cores: 6 });
-  assert.equal(r.cap, 3);
-  assert.ok(r.reasons.some((s) => s.includes('cpu')));
+test('computeCap: active leases plus what the available memory holds at 2 GiB each', () => {
+  const r = computeCap({ ...base, availableMemBytes: 5 * GIB });
+  assert.equal(r.cap, 2);
+  assert.match(r.reasons[0], /^mem: 0 running/);
+  // memory already used by running agents is gone from availableMemBytes: not counted twice
+  assert.equal(computeCap({ ...base, availableMemBytes: 5 * GIB, activeLeases: 3 }).cap, 5);
 });
 
-test('computeCap: memory bound at 2 GiB per thread', () => {
-  const r = computeCap({ ...base, cores: 32, availableMemBytes: 5 * GIB });
-  assert.equal(r.cap, 2);
-  assert.ok(r.reasons.some((s) => s.includes('mem')));
+test('computeCap: no cpu, load or fixed upper bound', () => {
+  assert.equal(computeCap({ cores: 2, availableMemBytes: 64 * GIB, load1: 50 }).cap, 32);
+  assert.equal(computeCap({ cores: 128, availableMemBytes: 512 * GIB, load1: 0 }).cap, 256);
 });
 
 test('computeCap: custom memPerThreadBytes', () => {
-  assert.equal(computeCap({ ...base, cores: 32, availableMemBytes: 8 * GIB, memPerThreadBytes: 4 * GIB }).cap, 2);
+  assert.equal(computeCap({ ...base, availableMemBytes: 8 * GIB, memPerThreadBytes: 4 * GIB }).cap, 2);
 });
 
-test('computeCap: 1 core clamps to 1', () => {
-  assert.equal(computeCap({ ...base, cores: 1 }).cap, 1);
-});
-
-test('computeCap: low memory clamps to 1', () => {
+test('computeCap: low memory and no leases clamps to 1', () => {
   const r = computeCap({ ...base, availableMemBytes: GIB / 2 });
   assert.equal(r.cap, 1);
-});
-
-test('computeCap: huge memory does not raise above cpu bound', () => {
-  assert.equal(computeCap({ ...base, availableMemBytes: 1024 * GIB }).cap, 4);
-});
-
-test('computeCap: high load subtracts one', () => {
-  const r = computeCap({ ...base, load1: 6 });
-  assert.equal(r.cap, 3);
-  assert.ok(r.reasons.some((s) => s.includes('load')));
-});
-
-test('computeCap: load exactly 0.7 per core does not subtract', () => {
-  assert.equal(computeCap({ ...base, load1: 5.6 }).cap, 4);
-});
-
-test('computeCap: load penalty cannot go below 1', () => {
-  assert.equal(computeCap({ ...base, cores: 2, load1: 10 }).cap, 1);
-});
-
-test('computeCap: max clamp', () => {
-  const r = computeCap({ cores: 128, availableMemBytes: 512 * GIB, load1: 0 });
-  assert.equal(r.cap, 8);
-  assert.ok(r.reasons.some((s) => s.includes('max')));
-  assert.equal(computeCap({ cores: 128, availableMemBytes: 512 * GIB, load1: 0, max: 3 }).cap, 3);
+  assert.ok(r.reasons.includes('clamp: raised to minimum 1'));
+  assert.equal(computeCap({ ...base, availableMemBytes: GIB / 2, activeLeases: 4 }).cap, 4);
 });
 
 test('computeCap: instance limits lower the cap', () => {
@@ -64,7 +38,7 @@ test('computeCap: instance limits lower the cap', () => {
 });
 
 test('computeCap: instance limits above cap change nothing', () => {
-  assert.equal(computeCap({ ...base, instanceLimits: [10, 10] }).cap, 4);
+  assert.equal(computeCap({ ...base, instanceLimits: [10, 10] }).cap, 8);
 });
 
 test('computeCap: instance limits sum 0 gives 0', () => {
@@ -72,19 +46,16 @@ test('computeCap: instance limits sum 0 gives 0', () => {
 });
 
 test('computeCap: empty instance limits ignored', () => {
-  assert.equal(computeCap({ ...base, instanceLimits: [] }).cap, 4);
+  assert.equal(computeCap({ ...base, instanceLimits: [] }).cap, 8);
 });
 
 test('computeCap: invalid inputs throw', () => {
-  assert.throws(() => computeCap({ ...base, cores: 0 }), /cores/);
-  assert.throws(() => computeCap({ ...base, cores: NaN }), /cores/);
   assert.throws(() => computeCap({ ...base, availableMemBytes: -1 }), /availableMemBytes/);
   assert.throws(() => computeCap({ ...base, availableMemBytes: Infinity }), /availableMemBytes/);
-  assert.throws(() => computeCap({ ...base, load1: -0.1 }), /load1/);
+  assert.throws(() => computeCap({ ...base, activeLeases: -1 }), /activeLeases/);
+  assert.throws(() => computeCap({ ...base, activeLeases: 1.5 }), /activeLeases/);
   assert.throws(() => computeCap({ ...base, instanceLimits: [1, -1] }), /instanceLimits/);
   assert.throws(() => computeCap({ ...base, instanceLimits: [1.5] }), /instanceLimits/);
-  assert.throws(() => computeCap({ ...base, max: 0 }), /max/);
-  assert.throws(() => computeCap({ ...base, max: 2.5 }), /max/);
 });
 
 const VM_STAT = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -111,21 +82,6 @@ const fakeOs = (over = {}) => ({
   loadavg: () => [2.5, 1, 1],
   freemem: () => 3 * GIB,
   ...over,
-});
-
-test('computeCap: clamp reasons', () => {
-  const lo = computeCap({ ...base, availableMemBytes: GIB / 2 });
-  assert.ok(lo.reasons.includes('clamp: raised to minimum 1'));
-  const hi = computeCap({ cores: 128, availableMemBytes: 512 * GIB, load1: 0 });
-  assert.ok(hi.reasons.includes('clamp: limited to max 8'));
-});
-
-test('computeCap: no load reason when the penalty had no effect', () => {
-  const r = computeCap({ ...base, cores: 2, load1: 10 });
-  assert.equal(r.cap, 1);
-  assert.ok(!r.reasons.some((s) => s.startsWith('load')));
-  const capped = computeCap({ cores: 128, availableMemBytes: 512 * GIB, load1: 128 });
-  assert.ok(!capped.reasons.some((s) => s.startsWith('load')));
 });
 
 test('readMachine linux uses process.availableMemory', () => {
@@ -186,9 +142,11 @@ test('resolveCap rejects bad config', () => {
   }
 });
 
-test('resolveCap computes when no cap is configured', () => {
-  assert.equal(resolveCap({ machine: base, config: {} }).cap, 4);
-  assert.equal(resolveCap({ machine: base }).cap, 4);
+test('resolveCap computes when no cap is configured, counting active leases', () => {
+  assert.equal(resolveCap({ machine: base, config: {} }).cap, 8);
+  assert.equal(resolveCap({ machine: base }).cap, 8);
+  assert.equal(resolveCap({ machine: base, activeLeases: 5 }).cap, 13);
+  assert.equal(resolveCap({ machine: base, config: { cap: 3 }, activeLeases: 5 }).cap, 3); // an explicit cap still overrides
 });
 
 test('resolveCap applies instance limits, also to an override', () => {
@@ -203,13 +161,4 @@ test('resolveCap applies instance limits, also to an override', () => {
 test('resolveCap appends machine notes to reasons', () => {
   const r = resolveCap({ machine: { ...base, notes: ['mem: fallback to os.freemem (x)'] }, config: {} });
   assert.equal(r.reasons.at(-1), 'mem: fallback to os.freemem (x)');
-});
-
-test('overrideNote: only an override above what the machine computes is named, with the reasons', async () => {
-  const { overrideNote } = await import('../lib/probe.mjs');
-  const machine = { cores: 10, availableMemBytes: 64 * 2 ** 30, load1: 148 };
-  assert.equal(overrideNote({ machine, config: { cap: 18 } }),
-    'note: cap 18 is an override; this machine computes 4 (cpu: 10 cores allow 5; load: load1 148.00 over 0.7 per core, minus 1)');
-  assert.equal(overrideNote({ machine, config: { cap: 4 } }), null);
-  assert.equal(overrideNote({ machine, config: {} }), null);
 });

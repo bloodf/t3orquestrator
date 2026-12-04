@@ -57,6 +57,8 @@ test('corrupt lease file throws naming it', async () => {
 test('runningByInstance counts per instance', () => {
   assert.deepEqual(runningByInstance([lease('1'), lease('2'), lease('3', 'b')]), { a: 2, b: 1 });
   assert.deepEqual(runningByInstance([]), {});
+  // a pending start counts for routing: it will take a slot (a refusal measures without it: launch.mjs instanceLeases)
+  assert.deepEqual(runningByInstance([lease('1'), { ...lease('2'), reservation: true, startPending: true }]), { a: 2 });
 });
 
 test('setLeaseBlocked flips the flag; countActive skips blocked leases', async () => {

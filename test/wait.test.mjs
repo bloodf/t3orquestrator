@@ -316,7 +316,7 @@ test('wait: feedback deferred by a full machine times out instead of idling, the
   assert.match(freed.out, /^done: 1 units integrated at /);
 });
 
-test('wait: a dead instance is avoided and cooled down; every unit still integrates', async (t) => {
+test('wait: a dead instance is avoided and the models it failed on cool down; every unit still integrates', async (t) => {
   const registry = { ...REGISTRY, instances: { ...REGISTRY.instances, pb: { ...REGISTRY.instances.pb, limit: 1 } } };
   const p = await makeProject(t, [unitSpec('a'), unitSpec('b'), unitSpec('c')], { cap: 3, registry });
   const ok = [['commit-complete']];
@@ -332,10 +332,12 @@ test('wait: a dead instance is avoided and cooled down; every unit still integra
   assert.deepEqual(['a', 'b', 'c'].map((u) => unitOf(st, u).state), ['integrated', 'integrated', 'integrated']);
   assert.ok(all().filter((x) => x.instance === 'pa').length <= 2, 'launches on the dead instance');
   const reg = JSON.parse(await fs.readFile(path.join(p.home, 'registry.json'), 'utf8'));
-  assert.ok(reg.instances.pa.cooldownUntil > sim.now, 'dead instance cooled down');
+  const tried = [...new Set(all().filter((x) => x.instance === 'pa').map((x) => `pa::${x.model}`))];
+  assert.ok(tried.length > 0 && tried.every((k) => reg.models[k].cooldownUntil > sim.now), 'failed models cooled down');
+  assert.equal(reg.instances.pa.cooldownUntil, null); // failures that name no reason never cool the instance
 });
 
-test('wait: one dying instance cools down and waits instead of burning all three attempts', async (t) => {
+test('wait: a dying instance whose failures name no reason cools each model it tried, never the instance', async (t) => {
   const model = (name, tier) => [`pa::${name}`, { ...REGISTRY.models['pa::m2'], model: name, tier }];
   const registry = { ...REGISTRY, instances: { pa: REGISTRY.instances.pa }, models: Object.fromEntries([model('m2', 2), model('m2x', 2), model('m3', 3)]) };
   const p = await makeProject(t, [unitSpec('a')], { registry });
@@ -344,17 +346,12 @@ test('wait: one dying instance cools down and waits instead of burning all three
   const first = await orq(['wait'], p, sim);
   assert.equal(first.code, 0, first.err);
   const reg = JSON.parse(await fs.readFile(path.join(p.home, 'registry.json'), 'utf8'));
-  const until = reg.instances.pa.cooldownUntil;
-  assert.equal(first.out, `idle: no model for a: all cooling down; retry at ${new Date(until).toISOString()}\n`);
-  assert.equal(reg.instances.pa.failures, 2);
+  assert.equal(first.out, 'judgment: a: 3 provider failures\n');
+  assert.equal(reg.instances.pa.cooldownUntil, null);
+  assert.ok(['m2', 'm2x', 'm3'].every((m) => reg.models[`pa::${m}`].cooldownUntil > 0));
   const u = unitOf(await readState(p.repo), 'a');
-  assert.deepEqual([u.state, u.providerFailures], ['queued', 2]);
-  assert.equal(sim.n, 2);
-  sim.now = until + 1;
-  const later = await orq(['wait'], p, sim);
-  assert.equal(later.code, 0, later.err);
+  assert.equal(u.providerFailures, 3);
   assert.equal(sim.n, 3);
-  assert.equal(later.out, 'judgment: a: 3 provider failures\n');
 });
 
 test('wait: a worker asking for context is told once to go on in the same thread, then returns for judgment without a gate', async (t) => {
@@ -536,18 +533,6 @@ test('wait: the slot line counts only ready units, not those waiting on dependen
   assert.equal(r.out, 'timeout: 0 running, 0 blocked, 0 gating, 3 queued, 0 passed\nwaiting: 2 ready units wait for a free slot (machine cap 1, or a provider instance limit)\n');
 });
 
-test('wait and status name a machine cap override above what the machine computes, once per wait', async (t) => {
-  const p = await makeProject(t, [unitSpec('a')], { cap: 18 });
-  const sim = simulator(p, { a: [['commit-complete']] });
-  const r = await orq(['wait'], p, sim);
-  const note = 'note: cap 18 is an override; this machine computes 4 (cpu: 8 cores allow 4)';
-  assert.deepEqual(r.out.trim().split('\n').slice(1), [note]);
-  assert.ok(r.out.trim().split('\n')[0].startsWith('done: '));
-  assert.ok((await orq(['status'], p, sim)).out.split('\n').includes(note));
-  const fine = await makeProject(t, [unitSpec('a')], { cap: 3 });
-  assert.doesNotMatch((await orq(['status'], fine, simulator(fine, {}))).out, /is an override/);
-});
-
 test('wait: a worker whose provider failed after committing is continued on another model; the gate judges the inherited work', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   const sim = simulator(p, { a: [['commit-fail'], ['complete']] });
@@ -601,7 +586,7 @@ test('wait: a thread with an unknown status is read as running, noted once, and 
 });
 
 test('wait: a settle line names finished unsettled threads, after the decision line and before the notes', async (t) => {
-  const p = await makeProject(t, [unitSpec('a')], { cap: 18 }); // the cap override adds a note
+  const p = await makeProject(t, [unitSpec('a')], { cap: 18 });
   const sim = simulator(p, { a: [['commit-fail'], ['complete']] });
   sim.settled = false;
   const r = await orq(['wait'], p, sim);
@@ -609,7 +594,7 @@ test('wait: a settle line names finished unsettled threads, after the decision l
   const [a1, a2] = sim.byUnit.a;
   assert.match(lines[0], /^done: /);
   assert.equal(lines[1], `settle: ${a1.id} ${a2.id}`);
-  assert.match(lines[2], /^note: cap 18 is an override/);
+  assert.match(lines[2], /^note: unit a continues on /);
   assert.ok(lines.slice(3).every((l) => l.startsWith('note: ')));
   const s = await orq(['settle'], p, sim);
   assert.deepEqual([s.code, s.out], [0, `${a1.id} unit a replaced\n${a2.id} unit a integrated\n`]);
@@ -712,7 +697,7 @@ test('U1: wait names a changed playbook as the second line, before settle and no
   assert.match(lines[0], /^done: /);
   assert.equal(lines[1], `playbook: the kit was updated; read ${file} again now, then run "orq init"`);
   assert.match(lines[2], /^settle: /);
-  assert.match(lines[3], /^note: cap 18 is an override/);
+  assert.match(lines[3], /^note: unit a continues on /);
   assert.equal((await orq(['status'], p, sim, { kitDir: kit })).out.split('\n')[1], lines[1]); // status, with a plan
   await recordPlaybook(p, file);
   assert.doesNotMatch((await orq(['wait'], p, sim, { kitDir: kit })).out, /playbook:/);
