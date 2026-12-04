@@ -7,7 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `orq pump`: one headless poll for every registered project whose `orq wait` is not running, so launches, gate starts, integrations and lease cleanup continue between coordinator turns. It never judges, never delivers the inbox and skips a held runner lock silently. `orq watchdog tick` runs it after the orchestrators.
+- `orq plan check` prints `machine free slots N, ready now M` and warns when fewer units are ready than slots are free.
+
 - Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.
+
+### Changed
+
+- The watchdog tick runs every minute (was 10); nudges stay at most one per 8 minutes per orchestrator. Run `orq watchdog install` again to pick up the new schedule.
+- An abandoned lease whose thread T3 has not updated for twice `stallMinutes` no longer counts against the cap, since T3's CLI cannot interrupt the thread; a later T3 update makes it count again.
+- Playbook: one coordinator per project per machine runs one wide, continuous plan. A new request appends units to the running plan instead of archiving; size plans so ready units cover the machine's free slots, as small independent vertical slices with disjoint `paths`. Admission is machine-driven: do not set `cap`, `gateCap` or `perInstanceLimit` by hand. Coordinators message the supervisor only for owner decisions or veto actions, real blockers, or a short summary every ~2 hours. `BOOTSTRAP.md` gives the same rules as a block for global instruction files on every provider.
 
 ### Fixed
 

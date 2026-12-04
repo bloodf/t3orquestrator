@@ -129,10 +129,10 @@ test('watchdog install: the launchd agent and the tagged crontab line, replaced 
   const job = {
     node: '/usr/bin/node', orq: '/k/bin/orq.mjs', env: { PATH: '/a b:/c', T3CODE_HOME: "/h/it's" }, log: '/h/.t3orq/watchdog/log',
   };
-  assert.match(plist(job), /<key>StartInterval<\/key><integer>600<\/integer>/);
+  assert.match(plist(job), /<key>StartInterval<\/key><integer>60<\/integer>/);
   assert.match(plist(job), /<string>watchdog<\/string><string>tick<\/string>/);
   const line = cronLine(job);
-  assert.equal(line, `*/10 * * * * PATH='/a b:/c' T3CODE_HOME='/h/it'\\''s' '/usr/bin/node' '/k/bin/orq.mjs' watchdog tick >/dev/null 2>>'/h/.t3orq/watchdog/log' # orq-watchdog`);
+  assert.equal(line, `*/1 * * * * PATH='/a b:/c' T3CODE_HOME='/h/it'\\''s' '/usr/bin/node' '/k/bin/orq.mjs' watchdog tick >/dev/null 2>>'/h/.t3orq/watchdog/log' # orq-watchdog`);
   const first = withCronLine('0 3 * * * other\n', line);
   assert.deepEqual(first, { text: `0 3 * * * other\n${line}\n`, changed: true });
   assert.deepEqual(withCronLine(first.text, line), { text: first.text, changed: false });

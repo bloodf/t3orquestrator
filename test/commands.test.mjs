@@ -217,7 +217,8 @@ test('plan check: ok and errors', async () => {
   const planFile = path.join(s.cwd, '.orq/plan.json');
   await fs.writeFile(planFile, JSON.stringify({ goal: 'g', units: [u('b', { deps: ['a'] }), u('a')] }));
   const ok = await orq(['plan', 'check'], s);
-  assert.equal(ok.out, 'plan ok: 2 units, order: a b\n');
+  // one unit ready (b waits on a) for the free slots this machine computes: the plan check says so
+  assert.match(ok.out, /^machine free slots (\d+), ready now 1\nwarning: 1 units ready for \1 free slots; split the work into more independent vertical slices with disjoint paths, or append the next units\nplan ok: 2 units, order: a b\n$/);
   assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).ok, true);
   await fs.writeFile(planFile, JSON.stringify({ goal: '', units: [u('a', { job: 'zzz' })] }));
   const bad = await orq(['plan', 'check'], s);
@@ -326,6 +327,9 @@ test('sync records the orchestrator\'s own model in the project config; absent f
   assert.equal(cfg.questions, 'auto');
 });
 
+// plan check's free-slot lines depend on the machine's computed cap; tests about other lines leave them out
+const noSlots = (out) => out.split('\n').filter((l) => !/^machine free slots |^warning: \d+ units ready for /.test(l)).join('\n');
+
 test('plan check prints a warning per unit whose evidence runs a file outside the repository; still ok', async () => {
   const s = await setup();
   await fs.mkdir(path.join(s.cwd, '.orq/units/a'), { recursive: true });
@@ -335,7 +339,7 @@ test('plan check prints a warning per unit whose evidence runs a file outside th
   }));
   const r = await orq(['plan', 'check'], s);
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.out, 'warning: a: evidence runs a file outside the repository (.orq/verify.mjs); a check belongs in the repository, written by a unit\nplan ok: 1 units, order: a\n');
+  assert.equal(noSlots(r.out), 'warning: a: evidence runs a file outside the repository (.orq/verify.mjs); a check belongs in the repository, written by a unit\nplan ok: 1 units, order: a\n');
 });
 
 test('plan check: no warning for a finished unit; the shape of what is left is printed', async () => {
@@ -358,7 +362,7 @@ test('plan check: no warning for a finished unit; the shape of what is left is p
   await fs.writeFile(path.join(s.cwd, '.orq/ledger.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
   const r = await orq(['plan', 'check'], s);
   assert.equal(r.code, 0, r.err);
-  const lines = r.out.trimEnd().split('\n');
+  const lines = noSlots(r.out).trimEnd().split('\n');
   assert.deepEqual(lines.map((l) => l.split(':')[0]), ['warning', 'warning', 'warning', 'warning', 'plan ok']);
   assert.ok(!r.out.includes('warning: a: '));
   assert.match(lines[3], /^warning: the 3 units still to run form one chain, so they run one at a time/);

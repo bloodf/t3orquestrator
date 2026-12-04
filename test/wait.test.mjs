@@ -633,22 +633,18 @@ test('settle --all also covers archived plans; archive points at it when finishe
   assert.equal((await orq(['settle', 'x'], p, sim)).code, 2);
 });
 
-test('wait: with cap 1 a given-up thread still holds the slot; the continuation launches once T3 shows it ended', async (t) => {
+test('wait: with cap 1 a given-up thread quiet in T3 for twice stallMinutes frees its slot for the continuation', async (t) => {
   const p = await makeProject(t, [unitSpec('a')], { cap: 1 });
   const cfgFile = path.join(p.repo, '.orq', 'config.json');
   await fs.writeFile(cfgFile, JSON.stringify({ ...JSON.parse(await fs.readFile(cfgFile, 'utf8')), stallMinutes: 1 }));
   const sim = simulator(p, { a: [['throttle'], ['commit-complete']] });
   const first = await orq(['wait', '--max-seconds', '400'], p, sim);
-  assert.match(first.out, /^timeout: 0 running, 0 blocked, 0 gating, 1 queued, 0 passed\n/);
-  assert.equal(sim.byUnit.a.length, 1); // no second worker while the first may still run
+  assert.match(first.out, /^done: 1 units integrated at /);
+  assert.equal(sim.byUnit.a.length, 2); // T3 cannot interrupt the first: its quiet lease stops counting
   assert.ok(sim.polls.every((n) => n <= 1), `cap exceeded: ${sim.polls}`);
   const [lease] = await listLeases(path.join(p.home, 'leases'));
-  assert.deepEqual([lease.threadId, lease.abandoned], [sim.byUnit.a[0].id, true]);
-  assert.match((await orq(['status'], p, sim)).out, new RegExp(`^abandoned: thread ${sim.byUnit.a[0].id} of unit a holds a slot until it ends$`, 'm'));
-  sim.byUnit.a[0].status = 'interrupted'; // the orchestrator interrupted it
-  const second = await orq(['wait'], p, sim);
-  assert.match(second.out, /^done: 1 units integrated at /);
-  assert.equal(sim.byUnit.a.length, 2);
+  assert.deepEqual([lease.threadId, lease.abandoned, lease.blocked], [sim.byUnit.a[0].id, true, true]);
+  assert.match((await orq(['status'], p, sim)).out, new RegExp(`^abandoned: thread ${sim.byUnit.a[0].id} of unit a is quiet in T3; its slot is free$`, 'm'));
 });
 
 test('G1: a plan.json replaced before archiving is refused; archive keeps it and archives the ledger; the next wait runs it fresh', async (t) => {

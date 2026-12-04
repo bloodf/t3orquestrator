@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planShape, shapeLines } from '../lib/plan-shape.mjs';
+import { planShape, shapeLines, slotLines } from '../lib/plan-shape.mjs';
 
 const u = (id, deps = []) => ({ id, deps });
 
@@ -24,4 +24,13 @@ test('shapeLines: silent for small plans, a warning when everything left is one 
 
 test('shapeLines: one ready unit is not a chain when units fan out behind it', () => {
   assert.deepEqual(shapeLines({ remaining: 4, ready: 1, chain: 3 }), ['shape: 4 units to run, 1 can start now, longest chain 3']);
+});
+
+test('slotLines: free slots against ready units, a warning when fewer are ready', () => {
+  assert.deepEqual(slotLines(3, 5), ['machine free slots 3, ready now 5']);
+  assert.deepEqual(slotLines(3, 3), ['machine free slots 3, ready now 3']);
+  assert.deepEqual(slotLines(4, 1), [
+    'machine free slots 4, ready now 1',
+    'warning: 1 units ready for 4 free slots; split the work into more independent vertical slices with disjoint paths, or append the next units',
+  ]);
 });
