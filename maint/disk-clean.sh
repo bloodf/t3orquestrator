@@ -103,6 +103,18 @@ while IFS= read -r r; do
   [ -n "$r" ] && clean_root "$r"
 done < "$work/roots"
 
+# Top-level entries of the system temp dirs idle over 3 hours that no live process references (orq maint tmp-sweep).
+# Never with test roots: it sweeps the real temp dirs.
+if [ -z "${MAINT_TEMP_ROOTS:-}" ]; then
+  if [ -n "${ORQ:-}" ]; then
+    # shellcheck disable=SC2086 # ORQ is a command with its arguments, as in protect.sh
+    sweep=$($ORQ maint tmp-sweep ${DRY:+--dry-run} 2>&1)
+  else
+    sweep=$(node "$KIT/bin/orq.mjs" maint tmp-sweep ${DRY:+--dry-run} 2>&1)
+  fi
+  if [ -n "$DRY" ]; then echo "$sweep"; else mkdir -p "$(dirname "$LOG")" && echo "$sweep" >> "$LOG"; fi
+fi
+
 # Docker: build cache older than a day and dangling images. Tagged images (rollback copies), containers and volumes
 # are never touched.
 if [ -z "$DRY" ] && [ "${MAINT_DOCKER:-0}" = 1 ] && command -v docker >/dev/null 2>&1; then

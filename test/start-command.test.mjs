@@ -31,6 +31,42 @@ test('public recovery retains unknown intent and adopts only matching successor'
   assert.deepEqual((await listLeases(dir)).map((l) => l.threadId), ['host']);
 });
 
+test('start release: frees a pending start T3 never made once it is 10 minutes old; refuses while a thread may be its own', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const at = Date.now() - 20 * 60_000;
+  await commit(p.repo, () => [
+    { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+    { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: null, instance: 'p', model: 'm', key: 'p::m', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+    { type: 'thread-ended', unit: 'a', at, status: 'start-failed' },
+  ]);
+  const dir = leasesDir(p.env);
+  const intent = { threadId: 'reserve-1-project-a-a1', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true, blockedReason: 'START_OUTCOME_UNCERTAIN: launch outcome uncertain; boom' };
+  await writeLease(dir, intent);
+  let threads = [];
+  let output;
+  const ctx = (now) => ({
+    cwd: p.repo, env: p.env, now: () => now, stdout: { write: (s) => { output = JSON.parse(s); } }, deps: { t3: { listThreads: () => threads } },
+  });
+  const row = (over) => ({ id: 'th9', status: 'running', updatedAt: at + 1000, instance: 'p', model: 'm', branch: null, ...over });
+  // too young: T3 may still be making it
+  await assert.rejects(start(['release', intent.threadId], ctx(at + 5 * 60_000)), /refused: the reservation is 5 min old/);
+  // a thread on the unit's branch, or with no branch on the same model, since the reservation: may be its own
+  threads = [row({ branch: 'orq/test/a-a1' })];
+  await assert.rejects(start(['release', intent.threadId], ctx(Date.now())), /refused: T3 thread th9 may be this start's/);
+  threads = [row({})];
+  await assert.rejects(start(['release', intent.threadId], ctx(Date.now())), /refused: T3 thread th9/);
+  assert.equal((await listLeases(dir)).length, 1);
+  // another unit's thread, and one last updated before the reservation, are not its own: released
+  threads = [row({ branch: 'orq/test/b-a1' }), row({ branch: 'orq/test/a-a1', updatedAt: at - 10 * 60_000 })];
+  assert.equal(await start(['release', intent.threadId], ctx(Date.now())), 0);
+  assert.equal(output.outcome, 'released');
+  assert.deepEqual(await listLeases(dir), []);
+  assert.equal((await readJson(path.join(p.repo, '.orq', 'start-recovery', `${intent.threadId}.json`))).outcome, 'released');
+  const events = (await fs.readFile(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual([events.at(-1).type, events.at(-1).reservation], ['start-released', intent.threadId]);
+  await assert.rejects(start(['release', intent.threadId], ctx(Date.now())), /not owned/);
+});
+
 test('locally retired model refuses reservation before dispatch', async (t) => {
   const { reserve } = await import('../lib/launch.mjs');
   const { registryPath } = await import('../lib/paths.mjs');

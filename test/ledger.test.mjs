@@ -193,7 +193,7 @@ test('reduce on a realistic sequence of two units', () => {
   assert.equal(state(s, 'a'), 'integrated');
   assert.deepEqual({ ...unitOf(s, 'b'), since: null }, {
     ...unitOf(emptyState(), 'b'),
-    state: 'blocked', attempt: 1, launches: 2, providerFailures: 1, failedKeys: ['i::m'], triedInstances: ['i'], used: ['i::m', 'j::m'], runStartedAt: 88, threadId: 't3', key: 'j::m', instance: 'j',
+    state: 'blocked', attempt: 1, launches: 2, providerFailures: 1, failedKeys: ['i::m'], triedInstances: ['i'], used: ['i::m', 'j::m'], usedAdded: true, runStartedAt: 88, threadId: 't3', key: 'j::m', instance: 'j',
     model: 'm', branch: 'orq/p/b-a1', baseSha: C, tier: 2, blockedReported: true, since: null,
   });
   assert.equal(s.plan.integrationHead, C);
@@ -235,6 +235,23 @@ test('authorsOf: families cover every launch of a continued unit; unrecorded one
   assert.deepEqual(authorsOf(['a'], s).families, ['fam-x', 'fam-y']);
   const registry = { instances: {}, models: { 'z::new': { instance: 'z', family: 'fam-z' } } }; // z::old is gone: z's family
   assert.deepEqual(authorsOf(['a', 'b'], s, registry).families.sort(), ['fam-x', 'fam-y', 'fam-z', 'unknown']);
+});
+
+test('authorsOf: a start that made no thread is no author, so a review may still route to its family', () => {
+  const s = run(
+    launched('a', { key: 'g::m', instance: 'g', family: 'google', threadId: null }), ev('thread-ended', 'a', { status: 'start-failed', host: true }),
+    launched('a', { key: 'o::m', instance: 'o', family: 'openai' }), ev('thread-ended', 'a', { status: 'completed' }), gated('a', 'pass'), ev('integrated', 'a', { sha: B, head: C }),
+  );
+  assert.deepEqual(authorsOf(['a'], s).families, ['openai']);
+  assert.deepEqual(unitOf(s, 'a').used, ['o::m']);
+  assert.deepEqual(unitOf(s, 'a').triedInstances, []); // a host refusal is nothing to avoid either
+  // a key a real launch used before stays an author after a later start that made no thread
+  const again = run(
+    launched('b', { key: 'g::m', instance: 'g', family: 'google' }), ev('thread-ended', 'b', { status: 'failed' }),
+    launched('b', { key: 'g::m', instance: 'g', family: 'google', threadId: null }), ev('thread-ended', 'b', { status: 'start-failed' }),
+    launched('b', { key: 'o::m', instance: 'o', family: 'openai' }), ev('thread-ended', 'b', { status: 'completed' }), gated('b', 'pass'), ev('integrated', 'b', { sha: B, head: C }),
+  );
+  assert.deepEqual(authorsOf(['b'], again).families, ['google', 'openai']);
 });
 
 test('item 3: the second quality failure adds the failed key to tried', () => {

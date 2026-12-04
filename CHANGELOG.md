@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Gate and verify runs no longer write temp files to `/tmp`, whose inodes a tmpfs runs out of: every step gets `TMPDIR`, `TMP`, `TEMP` and `ORQ_TMP` set to `.orq/tmp/<unit>-<attempt>` in the project, removed when the gate ends, pass or fail. Worker orders carry their own `.orq/tmp/<unit>-a<attempt>` (`$ORQ_TMP`) with the `export` line to use it. A unit's temp dirs go when it integrates or, once its threads stopped, is dropped. These variables do not change check-reuse receipts.
+- New `orq maint tmp-sweep`, run by `maint/disk-clean.sh`: removes top-level entries of `os.tmpdir()` and `/tmp` owned by the user, over 3 hours old, referenced by no live process (working directory, open file, bound unix socket, command line) and not kept (`maint keep`, session and runtime dirs such as `tmux-*`, `systemd-*`, `effect-proxy-*`, `t3*`, and any entry holding a socket, FIFO or device). It never follows links or leaves the filesystem and only counts permission errors. `orq wait` also starts the cleanup run when `/tmp` is a tmpfs with 80% or more of its inodes in use.
+- A start that T3 refused before any provider thread existed (`No thread was created`, a not-a-repository or workspace error, a T3 RPC or transport failure) no longer cools or marks down the provider instance or model, is not charged to the unit as a provider failure, and does not count as authorship when a review picks a family outside the authors. T3's explicit pre-creation errors release the start reservation at once and leave the unit queued for the next poll.
+- New `orq start release <reservation>` recovers a start left uncertain with no thread: at least 10 minutes old and with no T3 thread of the project that may be its own, its reservation is released, the evidence kept in `.orq/start-recovery/` and the ledger (`start-released`), and the unit launches on the next poll.
+
 ### Changed
 
 - Admission follows the machine instead of fixed counts. `gateConcurrency` is unset by default; the default `gateCap` is the gates running plus one per 4 GiB of available memory (at least one), read again every poll. Explicit values are still honored. New unit launches ramp at one per 8 cores per poll; new unit gates start only while fewer than one per 16 cores of every project's unit gates on the machine are still in `checks.setup` (gate leases record `setupDone`); final runs and unreadable leases do not count against it, and an unreadable lease is reported in a note. `orq verify` has no ramp.
