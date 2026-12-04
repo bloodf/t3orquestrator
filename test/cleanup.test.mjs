@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import fsSync from 'node:fs';
 import path from 'node:path';
 import { cleanAll } from '../lib/cleanup.mjs';
 import { sweepIfDue, SWEEP_MINUTES } from '../lib/sweep.mjs';
@@ -13,6 +12,7 @@ import { makeProject, unitSpec, sh } from './support/project.mjs';
 
 import {
   NOW, exists, fxOf, orqDir, plan, launch, merged, writeLedger, ledger, worktreeOn, hasBranch, listed,
+  stoppedRows,
 } from './support/cleanup.mjs';
 
 test('cleanup removes worktrees whose only ignored content is dependencies or framework caches, never a link target', async (t) => {
@@ -197,16 +197,6 @@ test('sweepIfDue: runs on the first poll, then only when a unit ended, a head sh
   assert.equal(await tight(last + 30_000), false);
   assert.equal(await tight(last + 60_000), true);
 });
-
-// T3 lists the ledger's threads as stopped. An empty list while launches are recorded reads as unknown (a T3 server
-// that does not know them), and nothing is forced then.
-const stoppedRows = (p) => () => {
-  let ids = [];
-  try { ids = ledgerEvents(p).filter((e) => e.type === 'launched').map((e) => e.threadId); } catch { /* no ledger */ }
-  const rows = ids.map((id) => ({ threadId: id, projectId: 'p', status: 'completed', itemCount: 1, updatedAt: new Date(NOW).toISOString() }));
-  return { code: 0, stdout: JSON.stringify(rows), stderr: '' };
-};
-const ledgerEvents = (p) => fsSync.readFileSync(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
 // `orq worktree prune --force` and `orq wait`, run as the CLI
 async function orq(p, args, deps = {}) {
