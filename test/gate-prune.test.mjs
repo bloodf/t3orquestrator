@@ -31,10 +31,10 @@ function allocation(repo, kind, name, ageMin) {
 const has = (dir, f) => fs.existsSync(path.join(dir, f));
 const none = () => [];
 
-test('gate prune: an idle gate drops node_modules and framework caches; source, receipts and deep paths stay', (t) => {
+test('gate prune: an idle gate drops node_modules and framework caches; source, receipts and deep paths stay', async (t) => {
   const repo = project(t);
-  const gate = allocation(repo, 'gate', 'a.gate-1-1', 45);
-  const r = pruneGateCaches(repo, { now: NOW, held: none });
+  const gate = allocation(repo, 'gate', 'a.gate-999999-1', 45);
+  const r = await pruneGateCaches(repo, { now: NOW, held: none });
   assert.deepEqual(r.pruned, [gate]);
   assert.equal(r.removed, 2);
   assert.equal(has(gate, 'node_modules'), false);
@@ -42,7 +42,7 @@ test('gate prune: an idle gate drops node_modules and framework caches; source, 
   for (const f of ['src/a.js', 'receipt.json', 'apps/web', 'a/b/c/d/e/node_modules/deep.js']) assert.ok(has(gate, f), f);
 });
 
-test('gate prune: recent activity, a holding process, or a name in config or an unfinished verification keeps the caches', (t) => {
+test('gate prune: recent activity, a holding process, or a name in config or an unfinished verification keeps the caches', async (t) => {
   const repo = project(t);
   const recent = allocation(repo, 'gate', 'recent', 10);
   const held = allocation(repo, 'gate', 'held', 45);
@@ -55,17 +55,17 @@ test('gate prune: recent activity, a holding process, or a name in config or an 
   fs.writeFileSync(path.join(repo, '.orq', 'verifications', 'v-123.json'), JSON.stringify({ id: 'v-123', state: 'running' }));
   fs.writeFileSync(path.join(repo, '.orq', 'verifications', 'v-456.json'), JSON.stringify({ id: 'v-456', state: 'pass' }));
   const holding = () => [path.join(held, 'src')];
-  const r = pruneGateCaches(repo, { now: NOW, held: holding });
+  const r = await pruneGateCaches(repo, { now: NOW, held: holding });
   assert.deepEqual(r.pruned, [verified]);
   for (const d of [recent, held, named, verifying, young]) assert.ok(has(d, 'node_modules'), d);
   // a disk that holds: tighter idle times
-  assert.deepEqual(pruneGateCaches(repo, { now: NOW, held: holding, idle: TIGHT_IDLE_MINUTES }).pruned, [young]);
+  assert.deepEqual((await pruneGateCaches(repo, { now: NOW, held: holding, idle: TIGHT_IDLE_MINUTES })).pruned, [young]);
 });
 
-test('gate prune: processes that cannot be listed prune nothing; a link named node_modules goes as a link', (t) => {
+test('gate prune: processes that cannot be listed prune nothing; a link named node_modules goes as a link', async (t) => {
   const repo = project(t);
   const gate = allocation(repo, 'preserved-gates', 'p-1', 200);
-  const r = pruneGateCaches(repo, { now: NOW, held: () => null });
+  const r = await pruneGateCaches(repo, { now: NOW, held: () => null });
   assert.match(r.error, /could not be listed/);
   assert.ok(has(gate, 'node_modules'));
   const target = path.join(repo, 'shared');
@@ -75,17 +75,24 @@ test('gate prune: processes that cannot be listed prune nothing; a link named no
   fs.symlinkSync(target, path.join(gate, 'node_modules'));
   const at = new Date(NOW - 200 * MIN);
   fs.utimesSync(gate, at, at);
-  assert.equal(pruneGateCaches(repo, { now: NOW, held: none }).removed, 2);
+  assert.equal((await pruneGateCaches(repo, { now: NOW, held: none })).removed, 2);
   assert.equal(fs.existsSync(path.join(gate, 'node_modules')), false);
   assert.ok(fs.existsSync(path.join(target, 'keep.js')));
 });
 
-test('gate prune: past the deadline the rest is left for the next run', (t) => {
+test('gate prune: past the deadline the rest is left for the next run', async (t) => {
   const repo = project(t);
   allocation(repo, 'gate', 'g1', 45);
   allocation(repo, 'gate', 'g2', 45);
   let n = 0;
-  const r = pruneGateCaches(repo, { now: NOW, held: none, deadline: 1, clock: () => n++ });
+  const r = await pruneGateCaches(repo, { now: NOW, held: none, deadline: 1, clock: () => n++ });
   assert.equal(r.pruned.length, 1);
   assert.equal(r.left, 1);
+});
+
+test('gate prune: a gate whose process is alive keeps its caches, however old the checkout looks', async (t) => {
+  const repo = project(t);
+  const live = allocation(repo, 'gate', `a.gate-${process.pid}-1`, 300);
+  assert.deepEqual((await pruneGateCaches(repo, { now: NOW, held: none })).pruned, []);
+  assert.ok(has(live, 'node_modules'));
 });

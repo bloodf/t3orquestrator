@@ -50,12 +50,12 @@ async function setup(t) {
   return { p, t3: fakeT3(p) };
 }
 
-async function pump(p, t3) {
+async function pump(p, t3, deps = {}) {
   const out = [];
   const err = [];
   const code = await run(['pump'], {
     stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => err.push(x) }, env: p.env, cwd: p.root, now: () => NOW,
-    deps: { exec: t3.exec, readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }) },
+    deps: { exec: t3.exec, readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }), ...deps },
   });
   return { code, out: out.join(''), err: err.join('') };
 }
@@ -90,9 +90,25 @@ test('pump: a free lock gets exactly one poll that launches, and no judgment: th
 test('pump: its poll runs the worktree cleanup, so finished worktrees go without a coordinator in orq wait', async (t) => {
   const { p, t3 } = await setup(t);
   assert.equal(fsSync.existsSync(path.join(p.repo, '.orq', 'cleanup.json')), false);
-  const r = await pump(p, t3);
+  const r = await pump(p, t3, { readStorage: () => [{ path: p.root, freeBytes: 100 * GIB, bytesPct: 60, freeInodes: 1e6, inodesPct: 60 }] });
   assert.equal(r.code, 0, r.out + r.err);
   assert.ok(fsSync.existsSync(path.join(p.repo, '.orq', 'cleanup.json'))); // the sweep ran in the pump's poll
+  assert.equal(fsSync.existsSync(path.join(p.repo, '.orq', 'cache-prune.json')), false); // no disk hold: no cache prune
+});
+
+test('pump: under a disk hold its poll prunes caches, at most every 5 minutes', async (t) => {
+  const { p, t3 } = await setup(t);
+  const low = {
+    readStorage: () => [{ path: p.root, freeBytes: GIB, bytesPct: 2, freeInodes: 1e6, inodesPct: 50 }],
+    spawnClean: () => {}, heldPaths: () => [],
+  };
+  const r = await pump(p, t3, low);
+  assert.equal(r.code, 0, r.out + r.err);
+  const stamp = path.join(p.repo, '.orq', 'cache-prune.json');
+  assert.deepEqual(JSON.parse(fsSync.readFileSync(stamp, 'utf8')), { at: NOW });
+  const lists = t3.calls.filter((c) => c === 'thread list').length;
+  await pump(p, t3, low);
+  assert.equal(t3.calls.filter((c) => c === 'thread list').length, lists + 1); // the poll's own listing only
 });
 
 test('pump: a project without a plan is skipped silently', async (t) => {

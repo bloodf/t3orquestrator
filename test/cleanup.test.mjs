@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { cleanAll } from '../lib/cleanup.mjs';
 import { sweepIfDue, SWEEP_MINUTES } from '../lib/sweep.mjs';
@@ -197,13 +198,23 @@ test('sweepIfDue: runs on the first poll, then only when a unit ended, a head sh
   assert.equal(await tight(last + 60_000), true);
 });
 
+// T3 lists the ledger's threads as stopped. An empty list while launches are recorded reads as unknown (a T3 server
+// that does not know them), and nothing is forced then.
+const stoppedRows = (p) => () => {
+  let ids = [];
+  try { ids = ledgerEvents(p).filter((e) => e.type === 'launched').map((e) => e.threadId); } catch { /* no ledger */ }
+  const rows = ids.map((id) => ({ threadId: id, projectId: 'p', status: 'completed', itemCount: 1, updatedAt: new Date(NOW).toISOString() }));
+  return { code: 0, stdout: JSON.stringify(rows), stderr: '' };
+};
+const ledgerEvents = (p) => fsSync.readFileSync(path.join(p.repo, '.orq', 'ledger.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
 // `orq worktree prune --force` and `orq wait`, run as the CLI
 async function orq(p, args, deps = {}) {
   const out = [];
   const err = [];
   const code = await run(args, {
     stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => err.push(x) }, env: p.env, cwd: p.repo, now: () => NOW,
-    deps: { exec: () => ({ code: 0, stdout: '[]', stderr: '' }), ...deps },
+    deps: { exec: stoppedRows(p), ...deps },
   });
   return { code, out: out.join(''), err: err.join('') };
 }
@@ -273,23 +284,56 @@ test('archive: when T3 cannot be read, the cleanup removes nothing by force', as
   assert.equal(await exists(path.join(dirty, 'notes.txt')), true);
 });
 
-test('maint prune: every registered project gets the worktree cleanup and the gate cache prune; nothing names a project by hand', async (t) => {
-  const p = await makeProject(t, [unitSpec('a')]);
+// Every file and directory under `dir` (links not followed) last changed at `when`.
+async function age(dir, when) {
+  for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+    const f = path.join(dir, e.name);
+    if (e.isDirectory()) await age(f, when);
+    if (!e.isSymbolicLink()) await fs.utimes(f, when, when);
+  }
+  await fs.utimes(dir, when, when);
+}
+
+test('maint prune: every registered project gets the worktree cleanup and both cache prunes; nothing names a project by hand', async (t) => {
+  const p = await makeProject(t, [unitSpec('a'), unitSpec('b'), unitSpec('c')]);
   await registerProject(p.env, p.repo, 'local/repo');
+  await fs.appendFile(path.join(p.repo, '.git', 'info', 'exclude'), '/node_modules\n.next/\nnotes.local\n');
   const done = worktreeOn(p, 'a1', 'orq/p/a-a1');
-  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a')]);
-  const gate = orqDir(p, 'gate', 'a.gate-1-1');
+  // b waits for its gate: its thread stopped, its worktree must stay, its install and build output need not
+  const waiting = worktreeOn(p, 'b1', 'orq/p/b-a1');
+  await fs.mkdir(path.join(waiting, 'node_modules', 'dep'), { recursive: true });
+  await fs.mkdir(path.join(waiting, 'apps', 'web', '.next', 'cache'), { recursive: true });
+  await fs.writeFile(path.join(waiting, 'notes.local'), 'hand-written, ignored');
+  // c's thread still runs: nothing of it is touched
+  const running = worktreeOn(p, 'c1', 'orq/p/c-a1');
+  await fs.mkdir(path.join(running, 'node_modules'));
+  await ledger(p, [launch('a', 'orq/p/a-a1'), ...merged('a'), launch('b', 'orq/p/b-a1'), { type: 'thread-ended', unit: 'b', at: 5, status: 'completed' }, launch('c', 'orq/p/c-a1')]);
+  const gate = orqDir(p, 'gate', 'a.gate-999999-1');
   await fs.mkdir(path.join(gate, 'node_modules', 'dep'), { recursive: true });
   await fs.writeFile(path.join(gate, 'receipt.json'), '{}');
   const old = new Date(NOW - 3 * 60 * 60_000);
-  for (const f of [path.join(gate, 'node_modules', 'dep'), path.join(gate, 'node_modules'), path.join(gate, 'receipt.json'), gate]) await fs.utimes(f, old, old);
+  for (const d of [gate, waiting, running]) await age(d, old);
+  const rows = ['t-a-a1', 't-b-a1', 't-c-a1'].map((id) => ({
+    threadId: id, projectId: 'p', status: id === 't-c-a1' ? 'running' : 'completed', itemCount: 1, updatedAt: new Date(NOW).toISOString(),
+  }));
+  const exec = () => ({ code: 0, stdout: JSON.stringify(rows), stderr: '' });
   const dry = await orq(p, ['maint', 'prune', '--dry-run']);
   assert.equal(dry.out, `${new Date(NOW).toISOString()} maint prune would prune ${p.repo}\n`);
-  const r = await orq(p, ['maint', 'prune'], { heldOrqPaths: () => [] });
+  const r = await orq(p, ['maint', 'prune'], { exec, heldPaths: () => [] });
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, new RegExp(`maint prune ${p.repo}: removed 1 worker worktrees`));
   assert.match(r.out, /removed 1 dependency and cache directories in 1 idle gate checkouts/);
+  assert.match(r.out, /removed 2 dependency and cache directories in 1 worker worktrees whose threads stopped/);
   assert.equal(await exists(done), false);
   assert.equal(await exists(path.join(gate, 'node_modules')), false);
   assert.equal(await exists(path.join(gate, 'receipt.json')), true);
+  assert.equal(await exists(path.join(waiting, 'node_modules')), false);
+  assert.equal(await exists(path.join(waiting, 'apps', 'web', '.next')), false);
+  for (const f of ['shared.txt', 'notes.local', 'apps/web']) assert.equal(await exists(path.join(waiting, f)), true, f);
+  assert.equal(await exists(path.join(running, 'node_modules')), true);
+  // T3 answering with no threads at all while the ledger records launches: unknown, so nothing is touched
+  await fs.mkdir(path.join(waiting, 'node_modules'));
+  await age(waiting, old);
+  await orq(p, ['maint', 'prune'], { exec: () => ({ code: 0, stdout: '[]', stderr: '' }), heldPaths: () => [] });
+  assert.equal(await exists(path.join(waiting, 'node_modules')), true);
 });

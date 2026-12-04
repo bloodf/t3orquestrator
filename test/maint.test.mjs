@@ -10,6 +10,41 @@ import {
   cronLines, install, keepPaths, mergeCrontab, plist, schedule, shimText, startCleanup,
 } from '../lib/maint.mjs';
 import { writeGateLease, writeLease } from '../lib/leases.mjs';
+import { run } from '../lib/cli.mjs';
+
+test('orq maint install: the maint entries, then the watchdog, every one through the shim; T3CODE_HOME is passed on', async (t) => {
+  const home = tmp(t);
+  const env = { PATH: '/bin', T3ORQ_HOME: path.join(home, 'orq'), T3CODE_HOME: path.join(home, 't3') };
+  let crontab = '';
+  const exec = (cmd, args, o) => {
+    if (args[0] === '-l') return crontab ? { code: 0, stdout: crontab, stderr: '' } : { code: 1, stdout: '', stderr: 'no crontab for u' };
+    crontab = o?.input ?? crontab;
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  const out = [];
+  const code = await run(['maint', 'install'], {
+    stdout: { write: (x) => out.push(x) }, stderr: { write: () => {} }, env, cwd: home, now: () => NOW,
+    deps: {
+      exec, platform: 'linux', homedir: () => home, maint: { platform: 'linux', host: 'h', home },
+      spawn: (cmd, args, input) => exec(cmd, args, { input }),
+    },
+  });
+  assert.equal(code, 0, out.join(''));
+  const lines = crontab.trimEnd().split('\n');
+  assert.equal(lines.length, 4, crontab);
+  const shim = path.join(home, 'orq', 'bin', 'orq-maint');
+  for (const l of lines) assert.ok(l.includes(shim), l);
+  assert.match(lines.find((l) => l.includes('# orq-maint prune')), new RegExp(`T3CODE_HOME='${path.join(home, 't3')}'`));
+  assert.match(lines.at(-1), /watchdog tick .*# orq-watchdog$/);
+  // a maintenance hold leaves every schedule, the watchdog's included, as it is
+  fs.writeFileSync(path.join(home, 'orq', 'maintenance.hold'), '');
+  const before = crontab;
+  await run(['maint', 'install'], {
+    stdout: { write: () => {} }, stderr: { write: () => {} }, env, cwd: home, now: () => NOW,
+    deps: { exec, platform: 'linux', homedir: () => home, maint: { platform: 'linux', host: 'h', home }, spawn: () => assert.fail('must not touch the watchdog') },
+  });
+  assert.equal(crontab, before);
+});
 
 const KIT = fileURLToPath(new URL('..', import.meta.url));
 const NOW = 1_800_000_000_000;
