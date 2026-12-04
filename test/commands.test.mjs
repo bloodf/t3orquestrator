@@ -217,8 +217,26 @@ test('plan check: ok and errors', async () => {
   const planFile = path.join(s.cwd, '.orq/plan.json');
   await fs.writeFile(planFile, JSON.stringify({ goal: 'g', units: [u('b', { deps: ['a'] }), u('a')] }));
   const ok = await orq(['plan', 'check'], s);
-  assert.equal(ok.out, 'plan ok: 2 units, order: a b\n');
-  assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).ok, true);
+  // one unit ready (b waits on a) for the free slots this machine computes: the plan check says so
+  assert.match(ok.out, /^machine free slots (\d+), ready now 1\nwarning: 1 units ready for \1 free slots; split the work into more independent vertical slices with disjoint paths, or append the next units\nplan ok: 2 units, order: a b\n$/);
+  const json = JSON.parse((await orq(['plan', 'check', '--json'], s)).out);
+  assert.equal(json.ok, true);
+  assert.deepEqual([json.slots.ready, json.slots.toStart], [1, 2]);
+  // a project cap below the machine's free slots is the limit in force
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ cap: 1 }));
+  assert.equal((await orq(['plan', 'check'], s)).out, 'machine free slots 1, ready now 1\nplan ok: 2 units, order: a b\n');
+  assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).slots.free, 1);
+  // the project's leaseTtlMinutes decides whether an unconfirmed start still holds a slot
+  await fs.mkdir(path.join(s.home, 'leases'), { recursive: true });
+  await fs.writeFile(path.join(s.home, 'leases', 'reserve-1.json'), JSON.stringify({
+    threadId: 'reserve-1', project: '/other', unit: 'x', instance: 'i', model: 'm', reservation: true, startedAt: NOW - 40 * 60_000,
+  }));
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({}));
+  await fs.writeFile(path.join(s.home, 'config.json'), JSON.stringify({ cap: 4 })); // a fixed cap: the memory cap grows with the threads running
+  const free = (out) => Number(/^machine free slots (\d+)/m.exec(out)[1]);
+  const defaultTtl = free((await orq(['plan', 'check'], s)).out);
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ leaseTtlMinutes: 60 }));
+  assert.equal(free((await orq(['plan', 'check'], s)).out), defaultTtl - 1);
   await fs.writeFile(planFile, JSON.stringify({ goal: '', units: [u('a', { job: 'zzz' })] }));
   const bad = await orq(['plan', 'check'], s);
   assert.equal(bad.code, 4);
@@ -326,6 +344,9 @@ test('sync records the orchestrator\'s own model in the project config; absent f
   assert.equal(cfg.questions, 'auto');
 });
 
+// plan check's free-slot lines depend on the machine's computed cap; tests about other lines leave them out
+const noSlots = (out) => out.split('\n').filter((l) => !/^machine free slots |^warning: \d+ units ready for /.test(l)).join('\n');
+
 test('plan check prints a warning per unit whose evidence runs a file outside the repository; still ok', async () => {
   const s = await setup();
   await fs.mkdir(path.join(s.cwd, '.orq/units/a'), { recursive: true });
@@ -335,7 +356,7 @@ test('plan check prints a warning per unit whose evidence runs a file outside th
   }));
   const r = await orq(['plan', 'check'], s);
   assert.equal(r.code, 0, r.err);
-  assert.equal(r.out, 'warning: a: evidence runs a file outside the repository (.orq/verify.mjs); a check belongs in the repository, written by a unit\nplan ok: 1 units, order: a\n');
+  assert.equal(noSlots(r.out), 'warning: a: evidence runs a file outside the repository (.orq/verify.mjs); a check belongs in the repository, written by a unit\nplan ok: 1 units, order: a\n');
 });
 
 test('plan check: no warning for a finished unit; the shape of what is left is printed', async () => {
@@ -358,7 +379,7 @@ test('plan check: no warning for a finished unit; the shape of what is left is p
   await fs.writeFile(path.join(s.cwd, '.orq/ledger.jsonl'), `${events.map((e) => JSON.stringify(e)).join('\n')}\n`);
   const r = await orq(['plan', 'check'], s);
   assert.equal(r.code, 0, r.err);
-  const lines = r.out.trimEnd().split('\n');
+  const lines = noSlots(r.out).trimEnd().split('\n');
   assert.deepEqual(lines.map((l) => l.split(':')[0]), ['warning', 'warning', 'warning', 'warning', 'plan ok']);
   assert.ok(!r.out.includes('warning: a: '));
   assert.match(lines[3], /^warning: the 3 units still to run form one chain, so they run one at a time/);

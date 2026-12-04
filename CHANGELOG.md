@@ -19,7 +19,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `orq pump`: one headless poll for every registered project whose `orq wait` is not running, so launches, gate starts, integrations and lease cleanup continue between coordinator turns. It never judges, never delivers the inbox and skips a held runner lock silently. Its notes wait in `.orq/pump-notes` (deduplicated, at most 200) until an `orq wait` has printed them. Its lock record says `pump: true`: `orq wait`, `orq ship` and `orq plan archive` wait for it (up to 90 seconds) instead of exiting 5, and `orq inbox` still wakes a stopped orchestrator. `orq watchdog tick` runs it after the orchestrators, outside the watchdog lock.
+- `orq plan check` prints `machine free slots N, ready now M` (N bounded by a project `cap`) and warns when units are startable now but fewer than the free slots (lease TTL from the project config); `--json` carries `slots`.
+
 - Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.
+
+### Changed
+
+- The watchdog tick runs every minute (was 10); nudges stay at most one per 8 minutes per orchestrator. Its progress mark is now the archived plans and a stamp each `orq wait` poll writes (`.orq/wait-stamp`), not the ledger size, so pump writes never keep a dead orchestrator from being replaced. Run `orq watchdog install` again to pick up the new schedule.
+- An abandoned lease whose thread T3 has not updated for twice `stallMinutes` after it was given up (`abandonedAt`) no longer counts against the cap, since T3's CLI cannot interrupt the thread; a later T3 update makes it count again.
+- Playbook: one coordinator per project per machine runs one wide, continuous plan. A new request appends units to the running plan instead of archiving; size plans so ready units cover the machine's free slots, as small independent vertical slices with disjoint `paths`. Admission is machine-driven: do not set `cap`, `gateCap` or `perInstanceLimit` by hand. Coordinators message the supervisor only for owner decisions or veto actions, real blockers, or a short summary every ~2 hours. `BOOTSTRAP.md` gives the same rules as a block for global instruction files on every provider.
 
 ### Fixed
 

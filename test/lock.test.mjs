@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { withLock } from '../lib/lock.mjs';
+import { withLock, withRunnerLock } from '../lib/lock.mjs';
 
 async function tmp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orq-lock-'));
@@ -245,4 +245,31 @@ test('cross-process: two children incrementing a shared counter lose no updates'
   const lockUrl = new URL('../lib/lock.mjs', import.meta.url).href;
   await Promise.all([run([code, lockUrl, lock, counter]), run([code, lockUrl, lock, counter])]);
   assert.equal(await fs.readFile(counter, 'utf8'), '100');
+});
+
+test('withRunnerLock: waits for a pump holder, refuses a non-pump holder at once, and gives up on a pump after waitMs', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'runner.lock');
+  // a pump holds it: the record says so, and a runner-lock taker waits for its release
+  let release;
+  const pumping = withLock(file, () => new Promise((r) => { release = r; }), { timeoutMs: 0, record: { pump: true } });
+  await new Promise((r) => { setTimeout(r, 20); });
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).pump, true);
+  setTimeout(() => release(), 300);
+  assert.equal(await withRunnerLock(file, async () => 'ran', { waitMs: 5000 }), 'ran');
+  await pumping;
+  // a pump that keeps it past waitMs: lock busy, as before
+  const long = withLock(file, () => new Promise((r) => { release = r; }), { timeoutMs: 0, record: { pump: true } });
+  await new Promise((r) => { setTimeout(r, 20); });
+  await assert.rejects(withRunnerLock(file, async () => 'ran', { waitMs: 300 }), /lock busy/);
+  release();
+  await long;
+  // a wait (no pump flag) holds it: refused at once
+  const started = Date.now();
+  const waiting = withLock(file, () => new Promise((r) => { release = r; }), { timeoutMs: 0 });
+  await new Promise((r) => { setTimeout(r, 20); });
+  await assert.rejects(withRunnerLock(file, async () => 'ran', { waitMs: 5000 }), /lock busy/);
+  assert.ok(Date.now() - started < 2000);
+  release();
+  await waiting;
 });
