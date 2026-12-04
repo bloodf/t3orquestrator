@@ -290,7 +290,7 @@ test('gate-only hold: the final has the first claim to the one gate; a unit gate
   assert.deepEqual(types(at({})), ['final-gate']); // the final first, no unit gate in the same poll
   assert.equal(at({}).report.heldBack, 1);
   assert.deepEqual(types(at({ running: 1, setups: 1, units: 1 })), []); // another project's unit gate is installing
-  assert.deepEqual(types(at({ running: 1, finals: 1 })), ['gate-start']); // another final runs: the unit gate goes
+  assert.deepEqual(types(at({ running: 1, finals: 1 })), []); // another final runs: the unit gate waits for it
   assert.deepEqual(types(at({ running: 2, finals: 1, units: 1 })), []); // one unit gate runs on the machine already
   assert.deepEqual(types(at({ running: 8, finals: 1, cap: 8 })), []); // the gate cap still bounds it
   const allIn = [...aInC, ...through('b', D)];

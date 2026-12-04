@@ -778,7 +778,10 @@ test('under the machine lock, a gate-only hold runs one unit gate at a time; a f
   }); // another project's unit gate, past its setup but running
   assert.deepEqual(await s.act({ type: 'gate-start', unit: 'a', attempt: 1 }), { skipped: 'one gate at a time under pressure' });
   alive.delete(778);
-  await s.act({ type: 'gate-start', unit: 'a', attempt: 1 }); // only a final and an unreadable lease are left
+  // a running final is a gate too: the unit gate waits for it
+  assert.deepEqual(await s.act({ type: 'gate-start', unit: 'a', attempt: 1 }), { skipped: 'one gate at a time under pressure' });
+  alive.delete(777);
+  await s.act({ type: 'gate-start', unit: 'a', attempt: 1 }); // only an unreadable lease is left: it counts for the cap only
   assert.equal(spawned.length, 1);
 });
 
