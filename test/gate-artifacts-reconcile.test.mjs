@@ -17,27 +17,29 @@ const moduleURL = new URL('../lib/artifacts.mjs', import.meta.url).href;
 const GUARD = { running: false, result: null, error: 'orq: artifact retained: previous allocation is unresolved; reconcile before another gate' };
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
 
-function project(t) {
+function project(t, unit = 'unit') {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orq-reconcile-')));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   git(repo, 'init', '-q');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
   git(repo, 'add', 'a.txt');
   git(repo, 'commit', '-qm', 'init');
-  return { repo, dir: path.join(repo, '.orq', 'gate', 'unit'), sha: git(repo, 'rev-parse', 'HEAD') };
+  return { repo, dir: path.join(repo, '.orq', 'gate', unit), sha: git(repo, 'rev-parse', 'HEAD') };
 }
 
 // A gate process that allocated, checked out, took a reader and was killed: its owner and reader are dead.
-function killedGate(t) {
-  const p = project(t);
+// retained: it finished its checks, released its reader and retained the checkout before it was killed.
+function killedGate(t, { unit = 'unit', retained = false } = {}) {
+  const p = project(t, unit);
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { reserveGateArtifact, activateGateArtifact, acquireArtifactReader } from ${JSON.stringify(moduleURL)};
+    import { reserveGateArtifact, activateGateArtifact, acquireArtifactReader, releaseArtifactReader, retainGateArtifact } from ${JSON.stringify(moduleURL)};
     import { execFileSync } from 'node:child_process';
     const [repo, dir, sha] = ${JSON.stringify([p.repo, p.dir, p.sha])};
     const { id } = reserveGateArtifact(repo, dir, sha);
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', dir, sha]);
     activateGateArtifact(repo, dir, id);
-    acquireArtifactReader(repo, dir, id);
+    const reader = acquireArtifactReader(repo, dir, id);
+    if (${retained}) { releaseArtifactReader(repo, dir, id, reader); retainGateArtifact(repo, dir, id); }
     process.kill(process.pid, 'SIGKILL');
   `], { encoding: 'utf8' });
   assert.equal(child.signal, 'SIGKILL', child.stderr);
@@ -273,4 +275,29 @@ test('automatic reconcile makes at most three spaced attempts per allocation', a
   assert.equal(notes.length, 3, notes.join('\n'));
   assert.ok(notes.every((n) => /automatic reconcile refused: .*alive or not provably dead/.test(n)));
   assert.equal(readGateArtifact(q.repo, q.dir).state.phase, 'active');
+});
+
+test('the final integration gate: a retained allocation of a dead gate is reconciled, preserved and recovered', async (t) => {
+  // by hand
+  const m = killedGate(t, { unit: 'integration', retained: true });
+  assert.equal(readGateArtifact(m.repo, m.dir).state.phase, 'retained');
+  const reconciled = await cli(m, ['reconcile', 'integration']);
+  assert.equal(reconciled.code, 0, JSON.stringify(reconciled.out));
+  assert.deepEqual(reconciled.out.evidence.proofs.map((x) => x.role), ['allocation owner']);
+  const preserved = await cli(m, ['preserve', 'integration']);
+  assert.equal(preserved.code, 0, JSON.stringify(preserved.out));
+  assert.ok(reserveGateArtifact(m.repo, m.dir, m.sha, { registrationGone: () => true }).id);
+
+  // by the poll: the final gate's log carries the guard, the allocation is retained
+  const p = killedGate(t, { unit: 'integration', retained: true });
+  const log = gateFile(p.repo, 'integration', 1, 'log');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, `${GUARD.error}\n`);
+  fs.utimesSync(log, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  const notes = [];
+  const g = await recoverDeadGate({ cwd: p.repo, git: createGit({ exec: defaultExec }) }, 'integration', 1, GUARD, notes);
+  assert.equal(g.recovered, true, notes.join('\n'));
+  assert.match(notes[0], /^gate integration: owner and readers proven dead; checkout preserved at/);
+  assert.equal(readGateArtifact(p.repo, p.dir).state.phase, 'preserved');
+  assert.ok(reserveGateArtifact(p.repo, p.dir, p.sha, { registrationGone: () => true }).id);
 });
