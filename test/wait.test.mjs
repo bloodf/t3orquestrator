@@ -1149,6 +1149,38 @@ test('wait: a failed admission probe holds launches and gates, reports once, and
   assert.match(done.out, /^done: 1 units integrated/);
 });
 
+test('wait: a failed probe holds unless the failed read is tagged cpu or io', async (t) => {
+  const facts = { cores: 8, availableMemBytes: 16 * GIB, load1: 0 };
+  const failing = (err) => {
+    let calls = 0;
+    return { readMachine: () => { calls += 1; if (calls > 1) throw err; return facts; } }; // prepare reads it once first
+  };
+  const cpu = await makeProject(t, [unitSpec('a')]);
+  const cpuSim = simulator(cpu, { a: [['idle']] });
+  const notHeld = await orq(['wait', '--max-seconds', '20'], cpu, cpuSim, failing(Object.assign(new Error('psi EIO'), { probe: 'cpu' })));
+  assert.equal(cpuSim.threads.size, 1, notHeld.out);
+  assert.match(notHeld.out, /note: machine admission probe failed \(psi EIO\); nothing is held/);
+  const other = await makeProject(t, [unitSpec('a')]);
+  const otherSim = simulator(other, { a: [['idle']] });
+  const held = await orq(['wait', '--max-seconds', '20'], other, otherSim, failing(new Error('sysctl ENOMEM')));
+  assert.equal(otherSim.threads.size, 0);
+  assert.match(held.out, /note: machine admission probe failed \(sysctl ENOMEM\); new work is held/);
+});
+
+test('wait: with no gateCap the gate budget follows available memory, read again on every poll', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const sim = simulator(p, { a: [['commit-complete']] });
+  let calls = 0;
+  const readMachine = () => { calls += 1; return { cores: 8, availableMemBytes: (calls === 1 ? 64 : 3) * GIB, load1: 0 }; };
+  await fs.mkdir(path.join(p.home, 'gate-leases'), { recursive: true });
+  await fs.writeFile(path.join(p.home, 'gate-leases', `${'0'.repeat(16)}.json`), JSON.stringify({
+    id: '0'.repeat(16), pid: process.pid, project: '/elsewhere', unit: 'x', startedAt: NOW, setupDone: true,
+  })); // another project's gate: with 3 GiB available the budget is one gate, and it is taken
+  const r = await orq(['wait', '--max-seconds', '60'], p, sim, { readMachine, isAlive: (pid) => pid === process.pid });
+  assert.match(r.out, /^timeout: 0 running, 0 blocked, 1 gating, 0 queued, 0 passed/);
+  assert.equal(unitOf(await readState(p.repo), 'a').gateStarts, 0);
+});
+
 test('wait: an integrated unit proves its check set; a fresh checkout of the same repository and checks starts at full width', async (t) => {
   const remote = 'https://example.invalid/proof.git';
   const first = await makeProject(t, [unitSpec('a')], { cap: 4 });

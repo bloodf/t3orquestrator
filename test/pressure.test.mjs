@@ -100,7 +100,7 @@ test('judge holds at a limit and names every metric over it', () => {
   assert.deepEqual(judge({ load: 0.4, cpu: 2, io: 10, mem: 0 }), { held: false, holding: [], reasons: [] });
   const r = judge({ load: 2.5, cpu: 2, io: 72.56, mem: 0 });
   assert.deepEqual([r.held, r.holding], [true, ['load', 'io']]);
-  assert.deepEqual(r.reasons, ['load 2.5 per core (limit 2)', 'io pressure 73% (limit 40%)']);
+  assert.deepEqual(r.reasons, ['load 2.5 per core (limit 2)', 'io pressure 73% (limit 20%)']);
   assert.deepEqual(judge({ memLevel: 2 }).reasons, []); // warning is where a Mac lives; critical holds
   assert.deepEqual(judge({ memLevel: 4 }).reasons, ['memory pressure level 4 (limit 4)']);
   assert.deepEqual(judge({ memLevel: 2 }, { memLevel: 2 }).reasons, ['memory pressure level 2 (limit 2)']);
@@ -108,12 +108,12 @@ test('judge holds at a limit and names every metric over it', () => {
 });
 
 test('judge releases only under the release share of a limit (hysteresis)', () => {
-  const between = { io: 37, load: 1.8 }; // io: under the limit 40, over the release point 36
+  const between = { io: 19, load: 1.8 }; // io: under the limit 20, over the release point 18
   assert.equal(judge(between, {}, []).held, false);
   const kept = judge(between, {}, ['io']);
   assert.deepEqual([kept.held, kept.holding], [true, ['io']]); // load never held: it is judged against its own limit
-  assert.deepEqual(kept.reasons, ['io pressure 37% (limit 40%, releases under 36%)']);
-  assert.equal(judge({ io: 35 }, {}, ['io']).held, false);
+  assert.deepEqual(kept.reasons, ['io pressure 19% (limit 20%, releases under 18%)']);
+  assert.equal(judge({ io: 17 }, {}, ['io']).held, false);
   assert.equal(judge({ memLevel: 2 }, {}, ['memLevel']).held, false);
   assert.equal(judge(between, {}, 'io').held, false); // a stored value that is not a list holds nothing
 });
@@ -121,7 +121,7 @@ test('judge releases only under the release share of a limit (hysteresis)', () =
 test('judge takes limits from machine config; false turns it off', () => {
   assert.equal(judge({ io: 35 }, { io: 30 }).held, true);
   assert.equal(judge({ load: 9, io: 99 }, false).held, false);
-  assert.equal(DEFAULT_PRESSURE.release, 0.9);
+  assert.deepEqual([DEFAULT_PRESSURE.release, DEFAULT_PRESSURE.io], [0.9, 20]);
 });
 
 test('pressureText is one short line of what was read', () => {

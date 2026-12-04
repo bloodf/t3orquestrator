@@ -15,7 +15,7 @@ import { ensurePlanStarted, withMachine } from '../lib/launch.mjs';
 import { collectGate, spawnGateRun } from '../lib/gaterun.mjs';
 import { commit, readState, unitOf } from '../lib/ledger.mjs';
 import {
-  cancelStartReservation, confirmGateLease, listLeases, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
+  cancelStartReservation, confirmGateLease, defaultGateCap, inSetup, listLeases, markGateSetupDone, liveGateLeases, readGateLeases, removeLease, writeGateLease, writeLease, newGateLeaseId,
 } from '../lib/leases.mjs';
 import { loadProjectConfig } from '../lib/config.mjs';
 import { readGateArtifact } from '../lib/artifacts.mjs';
@@ -720,6 +720,37 @@ test('item 10: a live gate pid file prevents a second gate process for the same 
   await s.act({ type: 'gate-start', unit: 'a', attempt: 1 });
   assert.equal(spawned.length, 1);
   assert.equal(await fs.readFile(pidFile, 'utf8'), '5151\n');
+});
+
+test('setup ramp: no gate starts while every project\'s gates still in checks.setup reach fx.gateRamp; a finished setup frees it', async (t) => {
+  const alive = new Set([777]);
+  const procStart = (pid) => `start-${pid}`;
+  const spawned = [];
+  const dir = (s) => path.join(s.p.home, 'gate-leases');
+  const s = await setup(t, [unitSpec('a')], {
+    fx: {
+      spawnGate: async () => { spawned.push(1); alive.add(5151); return 5151; }, isAlive: (pid) => alive.has(pid), procStart, gateRamp: 1,
+    },
+  });
+  await s.act(launchA());
+  const u = unitOf(await readState(s.p.repo), 'a');
+  await commitOn(s.p.repo, u.branch, { 'a.txt': 'A\n' });
+  await append(s, { type: 'thread-ended', unit: 'a', status: 'completed' });
+  const other = '0'.repeat(16);
+  await writeGateLease(dir(s), {
+    id: other, pid: 777, pidStart: 'start-777', project: '/elsewhere', unit: 'x', startedAt: NOW,
+  }); // another project's gate, still installing
+  assert.deepEqual(await s.act({ type: 'gate-start', unit: 'a', attempt: 1 }), { skipped: 'gate setups at the ramp' });
+  assert.equal(spawned.length, 0);
+  await markGateSetupDone(dir(s), other);
+  await s.act({ type: 'gate-start', unit: 'a', attempt: 1 });
+  assert.equal(spawned.length, 1);
+  assert.equal(inSetup([{ setupDone: true }, {}, { unreadable: true }]), 2); // an unreadable lease counts as installing
+});
+
+test('default gate cap: one gate per 4 GiB of available memory, at least one', () => {
+  const GiB = 1024 ** 3;
+  assert.deepEqual([defaultGateCap(0), defaultGateCap(3 * GiB), defaultGateCap(8 * GiB), defaultGateCap(33 * GiB), defaultGateCap(Number.NaN)], [1, 1, 2, 8, 1]);
 });
 
 test('machine gate budget: a gate starts only while gateCap has room over every project, and frees it when done', async (t) => {

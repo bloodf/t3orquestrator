@@ -57,15 +57,16 @@ test('status and peers show the machine pressure, its protected services and its
   await orq('config', 'set', '--machine', 'peers', PEERS);
   const lines = (await orq('status')).out.split('\n');
   const expected = [
-    'pressure: load=1.8/core cpu=2% io=72% mem=0% HELD, nothing new starts: io pressure 72% (limit 40%)',
+    // io pressure holds gates, not launches: the machine is not HELD and no peer is suggested
+    'pressure: load=1.8/core cpu=2% io=72% mem=0% gates held (one at a time): io pressure 72% (limit 20%)',
     'protect: gateway ok',
-    'peers: host-2 ok free=9/16 load=0.2/core cpu=1%; mac unreachable (connection refused); least loaded with room: host-2',
+    'peers: host-2 ok free=9/16 load=0.2/core cpu=1%; mac unreachable (connection refused)',
   ];
   assert.deepEqual(lines.filter((l) => /^(pressure|protect|peers):/.test(l)), expected);
   assert.equal((await orq('peers')).out, `${expected.join('\n')}\n`);
   assert.equal(asked.length, 2); // the second command read the cache
   const json = JSON.parse((await orq('status', '--json')).out).machine;
-  assert.deepEqual([json.held, json.reasons, json.protect.gateway.ok, json.peers.map((p) => p.ok)], [true, ['io pressure 72% (limit 40%)'], true, [true, false]]);
+  assert.deepEqual([json.held, json.gateHeld, json.reasons, json.protect.gateway.ok, json.peers.map((p) => p.ok)], [false, true, ['io pressure 72% (limit 20%)'], true, [true, false]]);
   assert.equal(json.protect.gateway.url, undefined); // a URL may carry a credential
 });
 
@@ -74,7 +75,8 @@ test('peers --self prints and publishes this machine\'s status without asking it
   await orq('config', 'set', '--machine', 'peers', PEERS);
   await orq('config', 'set', '--machine', 'cap', '16');
   const self = JSON.parse((await orq('peers', '--self')).out);
-  assert.deepEqual([self.host, self.held, self.cap, self.active, self.free, self.pressure.io], ['host-1', true, 16, 0, 0, 72]);
+  // published held is the launch hold: io pressure leaves the slots usable by a peer's orchestrator
+  assert.deepEqual([self.host, self.held, self.gateHeld, self.cap, self.active, self.free, self.pressure.io], ['host-1', false, true, 16, 0, 16, 72]);
   const { claims, ...published } = self; // claims are read live for each answer, never published to the file
   assert.deepEqual([JSON.parse(await fs.readFile(path.join(dir, 'home', 'peers', 'self.json'), 'utf8')), claims], [published, []]);
   assert.deepEqual(asked, []);

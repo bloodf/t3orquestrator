@@ -118,24 +118,27 @@ test('peersError checks a stored list', () => {
 
 test('admission holds on pressure, keeps the hold through the release band, and publishes the machine status', async (t) => {
   const ctx = await context(t);
-  const go = (io) => admission(ctx, { machine: {}, facts: { cores: 20, load1: 8, pressure: { io } }, cap: 16, active: 5 });
+  const go = (io, mem = 0) => admission(ctx, { machine: {}, facts: { cores: 20, load1: 8, pressure: { io, mem } }, cap: 16, active: 5 });
   const free = await go(10);
   assert.deepEqual([free.held, free.since, free.status.free], [false, null, 11]);
   ctx.clock += 15_000;
   const held = await go(72);
-  assert.deepEqual([held.held, held.since, held.status.free], [true, ctx.clock, 0]);
-  assert.deepEqual(held.reasons, ['io pressure 72% (limit 40%)']);
-  assert.equal(held.protectHeld, false); // pressure: gates keep draining
-  assert.deepEqual(held.launchReasons, []); // io pressure holds new gates, not new author launches
+  // io pressure holds new gates only: launches go on, and the published status (what peers read) is not held
+  assert.deepEqual([held.held, held.launchHeld, held.since, held.status.held, held.status.gateHeld, held.status.free], [true, false, ctx.clock, false, true, 11]);
+  assert.deepEqual([held.reasons, held.launchReasons], [['io pressure 72% (limit 20%)'], []]);
   const published = JSON.parse(await fs.readFile(selfPath(ctx.env), 'utf8'));
-  assert.deepEqual([published.host, published.held, published.cap, published.active, published.pressure.io], ['host-1', true, 16, 5, 72]);
+  assert.deepEqual([published.host, published.held, published.gateHeld, published.cap, published.active, published.pressure.io], ['host-1', false, true, 16, 5, 72]);
   const since = ctx.clock;
   ctx.clock += 3 * MIN;
-  const band = await go(37);
+  const band = await go(19);
   assert.deepEqual([band.held, band.since], [true, since]);
-  assert.equal(holdText(band, ctx.clock), 'io pressure 37% (limit 40%, releases under 36%), for 3 min');
+  assert.equal(holdText(band, ctx.clock), 'io pressure 19% (limit 20%, releases under 18%), for 3 min');
   ctx.clock += 15_000;
-  assert.equal((await go(20)).held, false);
+  assert.equal((await go(10)).held, false);
+  ctx.clock += 15_000;
+  const mem = await go(10, 30); // memory holds launches too: the machine is HELD for its peers
+  assert.deepEqual([mem.held, mem.launchHeld, mem.since, mem.status.held, mem.status.free], [true, true, ctx.clock, true, 0]);
+  assert.deepEqual(mem.launchReasons, ['memory pressure 30% (limit 10%)']);
 });
 
 test('admission holds on a failing protected service and never holds on facts that carry no pressure', async (t) => {

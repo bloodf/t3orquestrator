@@ -7,11 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Admission follows the machine instead of fixed counts. `gateConcurrency` and `gateCap` are unset by default (explicit values are still honored); new gates start while pressure, memory, disk and protected services allow, at most one per 16 cores each poll, and new unit launches at most one per 8 cores each poll (at least one of each).
-- Holds are split: `load`, `cpu`, `io` and `busy` hold new gates only; memory (`mem`, `memLevel`), disk or inode shortage and a failing protected service hold new gates, launches and feedback. Worker threads wait on the network, so CPU and I/O pressure no longer stop them.
-- Linux `io` and `mem` pressure are read from the PSI `full` line (every task stalled) instead of `some`; `cpu` still uses `some`. The default pressure `release` is 0.9 (was 0.8).
-- A failed admission probe holds new work only when the disk or memory read failed; any other failed read is noted and holds nothing.
-- The start-one-unit-first guard is keyed by the check set, not the checkout: integrating a unit writes `~/.t3orq/proven/<sha256>` over the `origin` URL, `checks.setup`, `checks.unit` and the root lockfiles, so a fresh clone or worktree of a proven project starts at full width. An unproven check set still starts one unit first.
+- Admission follows the machine instead of fixed counts. `gateConcurrency` is unset by default; the default `gateCap` is one gate per 4 GiB of available memory (at least one), read again every poll. Explicit values are still honored. New unit launches ramp at one per 8 cores per poll; new gates start only while fewer than one per 16 cores of every project's gates on the machine are still in `checks.setup` (gate leases record `setupDone`). `orq verify` has no ramp.
+- Holds are split: memory (`mem`, `memLevel`), disk or inode shortage and a failing protected service hold new gates, launches and feedback; `load`, `cpu`, `io` and `busy` hold final gates and let unit gates through one at a time per machine, and never hold launches. The published peer status, `balance:` and the "nothing new starts" texts follow the launch hold.
+- Linux `io` and `mem` pressure are read from the PSI `full` line (every task stalled) instead of `some`; `cpu` still uses `some`. The default `io` limit is 20 (was 40) and the default `release` 0.9 (was 0.8).
+- A failed admission probe still holds new work, except a failure tagged as a cpu or io read.
+- The start-one-unit-first guard is keyed by the check set, not the checkout: integrating a unit writes `~/.t3orq/proven/<sha256>` over the `origin` URL, `checks.setup`, `checks.unit` and every tracked lockfile (by path and blob id, `bun.lock` included), keyed by the integrated tree. A unit that changed a lockfile or a file `checks.setup` names writes none. A fresh clone or worktree of a proven project starts at full width; an unproven check set still starts one unit first.
 
 ### Removed
 
