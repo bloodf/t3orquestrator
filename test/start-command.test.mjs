@@ -98,6 +98,27 @@ test('start release: a later thread of another unit (branch from thread show, or
   assert.deepEqual(await listLeases(leasesDir(p.env)), []);
 });
 
+test('start release: an earlier attempt\'s recorded thread on this unit\'s branch, updated after the reservation, does not block', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const at = Date.now() - 60 * 60_000;
+  await commit(p.repo, () => [
+    { type: 'plan-started', unit: null, at, planId: 'test', baseSha: p.baseSha, integrationBranch: 'orq/test/integration', goal: 'test' },
+    { type: 'launched', unit: 'a', attempt: 1, at, runStartedAt: at, threadId: 'th1', instance: 'p', model: 'm', key: 'p::m', branch: 'orq/test/a-a1', baseSha: p.baseSha },
+  ]);
+  const intent = { threadId: 'reserve-5-project-a-a3', project: p.repo, unit: 'a', instance: 'p', model: 'm', startedAt: at + 60_000, reservation: true, startPending: true };
+  const row = { id: 'th1', status: 'completed', updatedAt: at + 5 * 60_000, instance: 'p', model: 'm', branch: 'orq/test/a-a1', title: null };
+  const run = async (rows) => {
+    await writeLease(leasesDir(p.env), intent);
+    const t3 = { listThreads: () => rows, showThread: (id) => ({ thread: { id, branch: null } }) };
+    return start(['release', intent.threadId], { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3 } });
+  };
+  // an unrecorded thread on the same branch may still be this start's
+  await assert.rejects(run([{ ...row, id: 'th2' }]), /refused: T3 thread th2 may be this start's/);
+  // the ledger's own launch thread is the earlier attempt's: released
+  assert.equal(await run([row]), 0);
+  assert.deepEqual(await listLeases(leasesDir(p.env)), []);
+});
+
 test('start release: a decision asked before any plan started is matched by its orq/ask-<n>-<time> branch', async (t) => {
   const p = await makeProject(t, [unitSpec('a')]);
   const at = Date.now() - 60 * 60_000;

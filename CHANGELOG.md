@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `orq start release` no longer refuses because an earlier attempt of the same unit is still updating its thread. A thread the ledger already records as a launch (of this unit or any other) can never be the unrecorded start being released, so it no longer blocks.
+
 ## [0.25.1] - 2026-12-04
 
 ### Fixed
