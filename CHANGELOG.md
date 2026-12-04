@@ -25,7 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A unit the ledger has integrated or dropped no longer holds its `paths`: `orq plan check` and `orq wait` skip it in the overlap check, so a new unit can take those paths. Live units that overlap are still refused.
-- `orq wait` no longer returns `queued:` again and again for messages already cancelled from the orchestrator's queue. Cancelled runs keep counting in T3's `runCount`, so the queue is now told only when its length rises above the length last told.
+- `orq wait` no longer returns `queued:` again and again for messages already cancelled from the orchestrator's queue. Cancelled runs keep counting in T3's `runCount`, so the queue is now told only when its length rises above the length last told, or `runCount` rises within the same run.
 - `orq config set --machine resourceBudget` refuses `requireEnforcement: true`: no platform can enforce it, so it held every launch forever. A config that already stores it still loads; `status` reports the budget pending.
 
 ### Added

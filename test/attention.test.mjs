@@ -85,6 +85,25 @@ test('own queue: runs cancelled from the queue still count, so the same count is
   assert.match((await ownQueue(ctx, run))[0], /^queued: 1 message waits/);
 });
 
+test('own queue: a message that refills the queue within one run is told; a mark from an older kit is not told again', async (t) => {
+  const own = { runCount: 47, activeRunId: run1(45) };
+  const { ctx, run } = await setup(t, { own }, { T3CODE_THREAD_ID: 'own' });
+  assert.match((await ownQueue(ctx, run))[0], /^queued: 2 messages/);
+  own.runCount = 46; // one message left the queue
+  ctx.clock += MIN;
+  assert.equal(await ownQueue(ctx, run), null);
+  own.runCount = 47; // a new one took its place in the same run
+  ctx.clock += MIN;
+  assert.match((await ownQueue(ctx, run))[0], /^queued: 2 messages/);
+  const legacy = { runCount: 50, activeRunId: run1(40) };
+  const { ctx: old, run: r2 } = await setup(t, { own: legacy }, { T3CODE_THREAD_ID: 'own' });
+  await fs.writeFile(path.join(old.cwd, '.orq/attention.json'), JSON.stringify({ 'queue:own': { at: NOW, runCount: 50 } }));
+  assert.equal(await ownQueue(old, r2), null); // told by the older kit for this runCount
+  legacy.runCount = 51;
+  old.clock += MIN;
+  assert.match((await ownQueue(old, r2))[0], /^queued: 11 messages/);
+});
+
 test('own queue: one message reads in the singular, and a thread T3 cannot show is skipped', async (t) => {
   const { ctx, run } = await setup(t, { own: { runCount: 2, activeRunId: run1(1) } }, { T3CODE_THREAD_ID: 'own' });
   assert.match((await ownQueue(ctx, run))[0], /^queued: 1 message waits .* read it now .* act on it, then cancel it /);
