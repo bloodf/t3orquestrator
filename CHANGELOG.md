@@ -7,8 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `orq pump`: one headless poll for every registered project whose `orq wait` is not running, so launches, gate starts, integrations and lease cleanup continue between coordinator turns. It never judges, never delivers the inbox and skips a held runner lock silently. Its notes wait in `.orq/pump-notes` for the next `orq wait`. Its lock record says `pump: true`: `orq wait`, `orq ship` and `orq plan archive` wait for it (up to 90 seconds) instead of exiting 5, and `orq inbox` still wakes a stopped orchestrator. `orq watchdog tick` runs it after the orchestrators, outside the watchdog lock.
-- `orq plan check` prints `machine free slots N, ready now M` (N bounded by a project `cap`) and warns when fewer units are ready than slots are free while units remain to start; `--json` carries `slots`.
+- `orq pump`: one headless poll for every registered project whose `orq wait` is not running, so launches, gate starts, integrations and lease cleanup continue between coordinator turns. It never judges, never delivers the inbox and skips a held runner lock silently. Its notes wait in `.orq/pump-notes` (deduplicated, at most 200) until an `orq wait` has printed them. Its lock record says `pump: true`: `orq wait`, `orq ship` and `orq plan archive` wait for it (up to 90 seconds) instead of exiting 5, and `orq inbox` still wakes a stopped orchestrator. `orq watchdog tick` runs it after the orchestrators, outside the watchdog lock.
+- `orq plan check` prints `machine free slots N, ready now M` (N bounded by a project `cap`) and warns when units are startable now but fewer than the free slots (lease TTL from the project config); `--json` carries `slots`.
 
 - Project `gateAllocation unique` explicitly retries existing unit/final gates in fresh framework-owned scratch under normal admission. The selected path is reported; unresolved prior checkouts and lifecycle records stay unchanged. No historical proof adoption or cleanup authority is added.
 

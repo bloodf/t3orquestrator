@@ -226,6 +226,16 @@ test('plan check: ok and errors', async () => {
   await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ cap: 1 }));
   assert.equal((await orq(['plan', 'check'], s)).out, 'machine free slots 1, ready now 1\nplan ok: 2 units, order: a b\n');
   assert.equal(JSON.parse((await orq(['plan', 'check', '--json'], s)).out).slots.free, 1);
+  // the project's leaseTtlMinutes decides whether an unconfirmed start still holds a slot
+  await fs.mkdir(path.join(s.home, 'leases'), { recursive: true });
+  await fs.writeFile(path.join(s.home, 'leases', 'reserve-1.json'), JSON.stringify({
+    threadId: 'reserve-1', project: '/other', unit: 'x', instance: 'i', model: 'm', reservation: true, startedAt: NOW - 40 * 60_000,
+  }));
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({}));
+  const free = (out) => Number(/^machine free slots (\d+)/m.exec(out)[1]);
+  const defaultTtl = free((await orq(['plan', 'check'], s)).out);
+  await fs.writeFile(path.join(s.cwd, '.orq/config.json'), JSON.stringify({ leaseTtlMinutes: 60 }));
+  assert.equal(free((await orq(['plan', 'check'], s)).out), defaultTtl - 1);
   await fs.writeFile(planFile, JSON.stringify({ goal: '', units: [u('a', { job: 'zzz' })] }));
   const bad = await orq(['plan', 'check'], s);
   assert.equal(bad.code, 4);

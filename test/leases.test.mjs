@@ -122,3 +122,12 @@ test('abandonLease records abandonedAt once: a second abandonment keeps the firs
   const [l] = await listLeases(dir);
   assert.deepEqual([l.abandoned, l.abandonedAt], [true, 100]);
 });
+
+test('runningByInstance leaves out an abandoned lease freed as quiet, and keeps a blocked unit lease out of nothing else', () => {
+  const leases = [
+    { ...lease('t1', 'a'), abandoned: true, blocked: true },
+    { ...lease('t2', 'a'), abandoned: true, blocked: false },
+    { ...lease('t3', 'b'), blocked: true },
+  ];
+  assert.deepEqual(runningByInstance(leases), { a: 1, b: 1 });
+});

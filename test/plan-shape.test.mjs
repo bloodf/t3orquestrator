@@ -30,6 +30,7 @@ test('slotLines: free slots against ready units, a warning when fewer are ready'
   assert.deepEqual(slotLines({ free: 3, ready: 5, toStart: 5 }), ['machine free slots 3, ready now 5']);
   assert.deepEqual(slotLines({ free: 3, ready: 3, toStart: 4 }), ['machine free slots 3, ready now 3']);
   assert.deepEqual(slotLines({ free: 4, ready: 0, toStart: 0 }), ['machine free slots 4, ready now 0']); // nothing left to start
+  assert.deepEqual(slotLines({ free: 4, ready: 0, toStart: 3 }), ['machine free slots 4, ready now 0']); // all wait on work in flight
   assert.deepEqual(slotLines({ free: 4, ready: 1, toStart: 3 }), [
     'machine free slots 4, ready now 1',
     'warning: 1 units ready for 4 free slots; split the work into more independent vertical slices with disjoint paths, or append the next units',
