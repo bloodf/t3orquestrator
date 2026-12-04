@@ -114,6 +114,10 @@ test('start release: an earlier attempt\'s recorded thread on this unit\'s branc
   };
   // an unrecorded thread on the same branch may still be this start's
   await assert.rejects(run([{ ...row, id: 'th2' }]), /refused: T3 thread th2 may be this start's/);
+  // a lease that records this start (crash before the reservation was completed): reconcile, never release
+  await writeLease(leasesDir(p.env), { ...intent, threadId: 'th3', reservation: false, startPending: false, startReservationId: intent.threadId });
+  await assert.rejects(run([row]), /refused: lease th3 records this start/);
+  await fs.rm(path.join(leasesDir(p.env), (await fs.readdir(leasesDir(p.env))).find((f) => f.includes('th3'))));
   // the ledger's own launch thread is the earlier attempt's: released
   assert.equal(await run([row]), 0);
   assert.deepEqual(await listLeases(leasesDir(p.env)), []);
