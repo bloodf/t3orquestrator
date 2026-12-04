@@ -70,7 +70,7 @@ Observed: both calls exited 0 and printed `{threadId, link, messageId, runId, st
 
 Consequence: sending to a busy thread is safe and ordered, but `runCount` greater than completed runs is the only sign of a queue.
 
-Observed again on `v0.1.11-nightly.20261119.4941`, on 8 running threads of another machine: with nothing queued, `runCount` equals the ordinal at the end of `activeRunId` (`run:thread:<id>:ordinal:<n>`); one of them was at run 45. `orq wait` reads its own thread's queue as `runCount` less that ordinal (the `queued:` line). **Unverified:** whether a queued run that is cancelled leaves `runCount`; `orq wait` therefore tells a queue once per `runCount`, never on a timer.
+Observed again on `v0.1.11-nightly.20261119.4941`, on 8 running threads of another machine: with nothing queued, `runCount` equals the ordinal at the end of `activeRunId` (`run:thread:<id>:ordinal:<n>`); one of them was at run 45. `orq wait` reads its own thread's queue as `runCount` less that ordinal (the `queued:` line). Reported from a live orchestrator: queued runs cancelled with `t3_queue` keep counting in `runCount` while the queue tool lists none, so the difference stays above zero for good. `orq wait` therefore tells a queue only when that difference rises above the value it last told, never on a timer.
 
 ## 6a. Linked environments
 
