@@ -98,6 +98,22 @@ test('start release: a later thread of another unit (branch from thread show, or
   assert.deepEqual(await listLeases(leasesDir(p.env)), []);
 });
 
+test('start release: a decision asked before any plan started is matched by its orq/ask-<n>-<time> branch', async (t) => {
+  const p = await makeProject(t, [unitSpec('a')]);
+  const at = Date.now() - 60 * 60_000;
+  const intent = {
+    threadId: 'reserve-5-project-ask-1-a1', project: p.repo, unit: 'ask-1', kind: 'ask', ask: 1, instance: 'p', model: 'm', startedAt: at, reservation: true, startPending: true,
+  };
+  const later = { id: 'th7', status: 'running', updatedAt: at + 5 * 60_000, instance: 'q', model: 'z', branch: null, title: null };
+  const run = async (branch) => {
+    await writeLease(leasesDir(p.env), intent);
+    const t3 = { listThreads: () => [later], showThread: (id) => ({ thread: { id, branch } }) };
+    return start(['release', intent.threadId], { cwd: p.repo, env: p.env, now: () => Date.now(), stdout: { write: () => {} }, deps: { t3 } });
+  };
+  await assert.rejects(run(`orq/ask-1-${at.toString(36)}`), /refused: T3 thread th7 may be this start's/);
+  assert.equal(await run(`orq/ask-12-${at.toString(36)}`), 0); // another decision's branch
+});
+
 test('start release: refuses when the launch branch has commits past its base; a release takes the key out of the authors', async (t) => {
   for (const ahead of [true, false]) {
     const p = await makeProject(t, [unitSpec('a')]);
