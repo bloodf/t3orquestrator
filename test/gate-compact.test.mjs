@@ -6,6 +6,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compactGateArtifact, readGateArtifact, reconcileGateArtifact, preserveGateArtifact, reserveGateArtifact } from '../lib/artifacts.mjs';
 import { createGit, defaultExec } from '../lib/git.mjs';
+import { withLock } from '../lib/lock.mjs';
+import { projectLockPath } from '../lib/paths.mjs';
 import { gateArtifacts } from '../lib/commands/gate-artifacts.mjs';
 
 function fixture(t) {
@@ -190,4 +192,26 @@ test('restore preserves explicit file modes under restrictive umask', (t) => {
       assert.equal(fs.readFileSync(path.join(f.dir, name), 'utf8'), `original ${name}`);
     }
   } finally { process.umask(previous); }
+});
+
+test('compact and restore coexist with project admission but exclude same-allocation mutations', async (t) => {
+  const f = fixture(t);
+  let output = '', guarded = 0;
+  const ctx = { cwd: f.repo, env: {}, deps: { compact: { processesUsing: () => {
+    assert.throws(() => reserveGateArtifact(f.repo, f.dir, f.head), /EEXIST/);
+    guarded++;
+    return [];
+  } } }, stdout: { write: (s) => { output += s; } } };
+  await withLock(projectLockPath(f.repo), async () => {
+    const owner = fs.readFileSync(projectLockPath(f.repo), 'utf8');
+    assert.equal(await gateArtifacts(['compact', 'unit', '--delivered-ref', 'refs/remotes/origin/main'], ctx), 0);
+    assert.equal(JSON.parse(output).compacted, true);
+    assert.equal(fs.readFileSync(projectLockPath(f.repo), 'utf8'), owner);
+    output = '';
+    assert.equal(await gateArtifacts(['restore', 'unit'], ctx), 0);
+    assert.equal(JSON.parse(output).restored, true);
+    assert.equal(fs.readFileSync(projectLockPath(f.repo), 'utf8'), owner);
+  });
+  assert.ok(guarded >= 2);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
 });

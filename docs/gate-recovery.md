@@ -63,7 +63,7 @@ Retained scratch continues to use disk; this option adds no deletion or capacity
 
 ## Reclaim duplicate source from one delivered allocation
 
-Cache pruning does not reclaim retained source checkouts. Use `compact` for one exact allocation after stopping its controller, establishing delivery, and reconciling custody:
+Cache pruning does not reclaim retained source checkouts. Use `compact` for one exact allocation after its owner has stopped, establishing delivery, and reconciling custody:
 
 ```sh
 git fetch origin
@@ -86,3 +86,5 @@ orq gate-artifacts restore <exact-allocation> --json
 Restore uses the pinned objects and manifest, restores file modes, and never overwrites newer data. It uses the same custody and identity guards. A failure after the manifest was written leaves a blocked allocation that can be restored, including a partially compacted checkout. An interruption before the manifest is durable removes no source; missing or damaged recovery evidence requires manual inspection. Keep all records and the pin. A completed restoration is recorded separately. Each allocation supports one compaction cycle; repeated compaction refuses instead of replacing its evidence.
 
 This is an explicit bounded operation, not a bulk maintenance selector or automatic disposal policy. It does not reclaim unique ignored payload. Old allocations with a device/inode mismatch remain blocked even after a host restart; this command adds no volume-identity override.
+
+`compact` and `restore` hold only the exact allocation lock, not the project lock. Admission and unrelated gates can proceed during file I/O; mutation or reuse of the selected allocation remains excluded. Reconcile and preserve retain their project-lock requirements. Run one compaction at a time per host to bound disk contention; do not run an older preservation command on a compacted allocation.
