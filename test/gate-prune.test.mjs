@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pruneGateCaches, TIGHT_IDLE_MINUTES } from '../lib/gate-prune.mjs';
+import { pruneGateCaches, ignoredCaches, TIGHT_IDLE_MINUTES } from '../lib/gate-prune.mjs';
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -100,4 +100,35 @@ test('gate prune: a gate whose process is alive keeps its caches, however old th
   const live = allocation(repo, 'gate', `a.gate-${process.pid}-1`, 300);
   assert.deepEqual((await pruneGateCaches(repo, { now: NOW, held: none })).pruned, []);
   assert.ok(has(live, 'node_modules'));
+});
+
+
+test('gate prune: ignored CLI build output is reclaimed only when idle and unused', async (t) => {
+  const repo = project(t);
+  const gate = allocation(repo, 'gate', 'cli-output', 45);
+  fs.appendFileSync(path.join(gate, '.gitignore'), '.next-cli-build/\n');
+  const output = path.join(gate, '.next-cli-build');
+  fs.mkdirSync(output);
+  fs.writeFileSync(path.join(output, 'server.js'), 'generated');
+  const at = new Date(NOW - 45 * MIN);
+  for (const p of [gate, output, path.join(gate, '.gitignore')]) fs.utimesSync(p, at, at);
+  assert.ok(ignoredCaches(gate).includes(output));
+  assert.equal((await pruneGateCaches(repo, { now: NOW, held: () => [output] })).removed, 0);
+  assert.ok(has(gate, '.next-cli-build/server.js'));
+  assert.equal((await pruneGateCaches(repo, { now: NOW, held: none })).removed, 3);
+  assert.equal(has(gate, '.next-cli-build'), false);
+  assert.ok(has(gate, 'receipt.json'));
+});
+
+test('gate prune: tracked CLI build output and unignored output are not disposable caches', (t) => {
+  const repo = project(t);
+  const gate = allocation(repo, 'gate', 'cli-tracked', 45);
+  const output = path.join(gate, '.next-cli-build');
+  fs.mkdirSync(output);
+  fs.writeFileSync(path.join(output, 'source.js'), 'keep');
+  assert.ok(!ignoredCaches(gate).includes(output));
+  assert.equal(spawnSync('git', ['add', '.next-cli-build'], { cwd: gate }).status, 0);
+  fs.appendFileSync(path.join(gate, '.gitignore'), '.next-cli-build/\n');
+  assert.ok(!ignoredCaches(gate).includes(output));
+  assert.ok(has(gate, '.next-cli-build/source.js'));
 });
