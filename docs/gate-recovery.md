@@ -60,3 +60,29 @@ Use the real unit id instead of `integration` for a unit retry. Each admitted ga
 The result's `checkoutPath` and gate log identify the selected scratch; they alone do not prove allocation, completion or drain. Inspect a retained new allocation with `orq gate-artifacts inspect <unit>-allocation-<uuid> --json`. Old directories, identities, readers, UNKNOWN lifecycle and failures remain untouched. A fresh passing check is not acceptance of an old allocation. Existing explicit scope verifiers still control disposal of the new checkout.
 
 Retained scratch continues to use disk; this option adds no deletion or capacity-release authority. Repeated retries may retain more directories. Set `gateAllocation stable` or clear it with `orq config set gateAllocation null` to restore canonical paths; an unresolved canonical allocation will still refuse reuse.
+
+## Reclaim duplicate source from one delivered allocation
+
+Cache pruning does not reclaim retained source checkouts. Use `compact` for one exact allocation after stopping its controller, establishing delivery, and reconciling custody:
+
+```sh
+git fetch origin
+orq gate-artifacts reconcile <exact-allocation> --json
+orq gate-artifacts compact <exact-allocation> --delivered-ref refs/remotes/origin/main --json
+```
+
+A previously reconciled allocation can go directly to `compact`. The command requires the recorded directory device and inode, unchanged HEAD, matching Git registration, durable reconciliation, every owner and reader provably dead, and a fresh complete empty process-use listing. Missing proof, changed volume identity, live or unknown users, and active readers refuse the operation. It does not infer safety from the allocation name, age, `retained` phase, or an empty lease list.
+
+The caller must fetch and verify the explicit remote-tracking reference first; `compact` performs no network access and does not certify that a cached remote reference is current. The allocation commit must be an ancestor of that reference. For a squash delivery, supply `--source-ref <local-delivered-head>` as well: that source must contain the allocation commit and its complete tree must equal the remote target tree. A similar diff or a successful test is insufficient.
+
+Compaction removes only single-link regular files whose bytes match their committed Git blob and whose index entry also matches the commit. Dirty, staged, untracked and ignored data remain. Symlinks, submodules and hardlinked files remain. The index, directory structure, worktree registration, logs, lifecycle and identity records remain. It pins the original commit under `refs/orq/gate-artifacts/<id>` and writes an immutable `<id>.compact.json` manifest beside the allocation state before unlinking any file. The reported `bytes` is the sum of removed file lengths, not a measurement of physical disk space recovered.
+
+The allocation stays `retained`, so another gate cannot reuse it. Compaction never uses skip-worktree flags or force-removes a checkout; Git status deliberately shows the reclaimed paths as deleted. Preservation refuses a compacted checkout until restoration. Restore with:
+
+```sh
+orq gate-artifacts restore <exact-allocation> --json
+```
+
+Restore uses the pinned objects and manifest, restores file modes, and never overwrites newer data. It uses the same custody and identity guards. A failure after the manifest was written leaves a blocked allocation that can be restored, including a partially compacted checkout. An interruption before the manifest is durable removes no source; missing or damaged recovery evidence requires manual inspection. Keep all records and the pin. A completed restoration is recorded separately. Each allocation supports one compaction cycle; repeated compaction refuses instead of replacing its evidence.
+
+This is an explicit bounded operation, not a bulk maintenance selector or automatic disposal policy. It does not reclaim unique ignored payload. Old allocations with a device/inode mismatch remain blocked even after a host restart; this command adds no volume-identity override.

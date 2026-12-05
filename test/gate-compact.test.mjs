@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { compactGateArtifact, readGateArtifact, reconcileGateArtifact, preserveGateArtifact, reserveGateArtifact } from '../lib/artifacts.mjs';
+import { createGit, defaultExec } from '../lib/git.mjs';
+import { gateArtifacts } from '../lib/commands/gate-artifacts.mjs';
+
+function fixture(t) {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'orq-compact-')));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const run = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  run('init', '-q');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.orq/\nprivate/\n');
+  for (const name of ['clean', 'dirty', 'staged', 'executable', 'hardlink', 'line\nbreak']) fs.writeFileSync(path.join(repo, name), `original ${name}`);
+  fs.chmodSync(path.join(repo, 'executable'), 0o755);
+  fs.symlinkSync('clean', path.join(repo, 'symlink'));
+  run('add', '.');
+  run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+  const head = run('rev-parse', 'HEAD');
+  run('update-ref', 'refs/remotes/origin/main', head);
+  const dir = path.join(repo, '.orq', 'gate', 'unit');
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { reserveGateArtifact, activateGateArtifact, retainGateArtifact } from ${JSON.stringify(new URL('../lib/artifacts.mjs', import.meta.url).href)};
+    import { execFileSync } from 'node:child_process';
+    const repo = ${JSON.stringify(repo)}, dir = ${JSON.stringify(dir)}, head = ${JSON.stringify(head)};
+    const a = reserveGateArtifact(repo, dir, head);
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '--detach', dir, head]);
+    activateGateArtifact(repo, dir, a.id);
+    retainGateArtifact(repo, dir, a.id);
+  `], { stdio: 'pipe' });
+  const git = createGit({ exec: defaultExec });
+  const reconcile = reconcileGateArtifact(repo, dir, { registered: (p) => git.listWorktrees(repo).some((w) => w.path === p), processesUsing: () => [] });
+  assert.equal(reconcile.reconciled, true, JSON.stringify(reconcile));
+  const opts = { git, deliveredRef: 'refs/remotes/origin/main', processesUsing: () => [] };
+  return { repo, dir, head, run, git, opts, compact: (extra = {}) => compactGateArtifact(repo, dir, { ...opts, ...extra }) };
+}
+
+test('exact compaction reclaims duplicate source and restores bytes, modes and unchanged index', async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.dir, 'dirty'), 'unique dirty');
+  fs.writeFileSync(path.join(f.dir, 'staged'), 'unique staged');
+  f.run('-C', f.dir, 'add', 'staged');
+  fs.mkdirSync(path.join(f.dir, 'private'));
+  fs.writeFileSync(path.join(f.dir, 'private', 'payload'), 'ignored private payload');
+  fs.writeFileSync(path.join(f.dir, 'untracked'), 'untracked payload');
+  fs.linkSync(path.join(f.dir, 'hardlink'), path.join(f.dir, 'hardlink-copy'));
+  const indexBefore = f.run('-C', f.dir, 'ls-files', '--stage');
+  const statusBefore = f.git.gateStatus(f.dir);
+  const result = f.compact();
+  assert.equal(result.compacted, true, JSON.stringify(result));
+  assert.ok(result.bytes > 0);
+  assert.equal(fs.existsSync(path.join(f.dir, 'clean')), false);
+  assert.equal(fs.existsSync(path.join(f.dir, 'line\nbreak')), false);
+  for (const [name, value] of [['dirty', 'unique dirty'], ['staged', 'unique staged'], ['untracked', 'untracked payload'], ['private/payload', 'ignored private payload']]) assert.equal(fs.readFileSync(path.join(f.dir, name), 'utf8'), value);
+  assert.equal(fs.readlinkSync(path.join(f.dir, 'symlink')), 'clean');
+  assert.equal(fs.statSync(path.join(f.dir, 'hardlink')).nlink, 2);
+  assert.equal(f.run('-C', f.dir, 'ls-files', '--stage'), indexBefore);
+  const record = readGateArtifact(f.repo, f.dir);
+  assert.equal(record.state.phase, 'retained');
+  assert.throws(() => reserveGateArtifact(f.repo, f.dir, f.head), /unresolved/);
+  assert.match((await preserveGateArtifact(f.repo, f.dir, record.identity.id, {})).error, /restored/);
+  assert.match(f.compact().error, /already journaled/);
+  assert.equal(f.compact({ restore: true }).restored, true);
+  assert.equal(f.git.gateStatus(f.dir), statusBefore);
+  assert.equal(fs.statSync(path.join(f.dir, 'executable')).mode & 0o777, 0o755);
+});
+
+test('custody, identity and delivery uncertainty refuse without removing source', (t) => {
+  const f = fixture(t);
+  for (const options of [{ processesUsing: () => null }, { processesUsing: () => [123] }, { alive: () => true, startKey: () => null }, { deliveredRef: 'HEAD' }]) {
+    assert.ok(f.compact(options).error);
+    assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+  }
+  fs.writeFileSync(path.join(f.repo, 'changed'), 'new');
+  f.run('add', 'changed');
+  f.run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'undelivered');
+  assert.match(f.compact({ sourceRef: 'HEAD' }).error, /trees differ/);
+  const statePath = path.join(f.repo, '.orq', 'artifacts', fs.readdirSync(path.join(f.repo, '.orq', 'artifacts'))[0], 'state.json');
+  const state = JSON.parse(fs.readFileSync(statePath));
+  state.directory.dev += 1;
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  assert.ok(f.compact().error);
+  assert.equal(fs.existsSync(path.join(f.dir, 'clean')), true);
+});
+
+test('squash delivery requires identical trees and ancestry; restore never overwrites newer bytes', (t) => {
+  const f = fixture(t);
+  const tree = f.run('rev-parse', 'HEAD^{tree}');
+  const squash = f.run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'published squash');
+  f.run('update-ref', 'refs/remotes/origin/main', squash);
+  assert.ok(f.compact().error);
+  assert.equal(f.compact({ sourceRef: f.head }).compacted, true);
+  fs.writeFileSync(path.join(f.dir, 'clean'), 'new work');
+  assert.match(f.compact({ restore: true }).error, /overwrite changed data/);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'new work');
+});
+
+test('CLI accepts an exact selector and explicit delivery reference', async (t) => {
+  const f = fixture(t);
+  let output = '';
+  const ctx = { cwd: f.repo, env: {}, deps: { compact: { processesUsing: () => [] } }, stdout: { write: (s) => { output += s; } } };
+  assert.equal(await gateArtifacts(['compact', 'unit', '--delivered-ref', 'refs/remotes/origin/main', '--json'], ctx), 0);
+  assert.equal(JSON.parse(output).compacted, true);
+});
+
+test('interrupted compaction stays blocked and can restore from the durable manifest', async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const result = f.compact({ processesUsing: () => ++calls === 1 ? [] : [123] });
+  assert.match(result.error, /live or unknown/);
+  const record = readGateArtifact(f.repo, f.dir);
+  assert.equal(record.state.compaction.phase, 'compacting');
+  assert.equal(fs.existsSync(record.state.compaction.receipt), true);
+  assert.match((await preserveGateArtifact(f.repo, f.dir, record.identity.id, {})).error, /restored/);
+  assert.equal(f.compact({ restore: true }).restored, true);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+});
+
+test('missing reconciliation never authorizes compaction', (t) => {
+  const f = fixture(t);
+  const statePath = path.join(f.repo, '.orq', 'artifacts', fs.readdirSync(path.join(f.repo, '.orq', 'artifacts'))[0], 'state.json');
+  const state = JSON.parse(fs.readFileSync(statePath));
+  delete state.reconciled;
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  assert.match(f.compact().error, /reconciliation required/);
+  assert.equal(fs.existsSync(path.join(f.dir, 'clean')), true);
+});
+
+
+test('a failure after unlinking source restores from the pin without losing payload', (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.dir, 'untracked'), 'keep me');
+  const unlink = fs.unlinkSync;
+  let removed = 0;
+  let result;
+  fs.unlinkSync = (file) => {
+    if (path.dirname(file) === f.dir && ++removed === 2) throw new Error('simulated disk failure');
+    return unlink(file);
+  };
+  try { result = f.compact(); } finally { fs.unlinkSync = unlink; }
+  assert.match(result.error, /simulated disk failure/);
+  assert.equal(readGateArtifact(f.repo, f.dir).state.compaction.phase, 'compacting');
+  assert.equal(f.compact({ restore: true }).restored, true);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+  assert.equal(fs.readFileSync(path.join(f.dir, 'untracked'), 'utf8'), 'keep me');
+  assert.equal(f.run('-C', f.dir, 'diff', '--name-only'), '');
+});
+
+
+test('compaction never executes a repository reference-transaction hook', (t) => {
+  const f = fixture(t);
+  const hooks = path.join(f.repo, '.git', 'hooks');
+  const marker = path.join(f.repo, 'hook-ran');
+  fs.writeFileSync(path.join(hooks, 'reference-transaction'), '#!/bin/sh\ntouch "' + marker + '"\n', { mode: 0o755 });
+  f.run('config', 'core.hooksPath', hooks);
+  assert.equal(f.compact().compacted, true);
+  assert.equal(fs.existsSync(marker), false);
+});
