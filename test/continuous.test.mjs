@@ -318,6 +318,20 @@ test('final debounce: a run waits for a settled head and at most one per finalDe
 });
 
 
+test('a recovered rolling final retries its selected head without debounce, but still respects holds and capacity', () => {
+  const events = [...aInC, ...through('b', D).slice(0, 3), { ...finalStart(C), at: NOW - 60_000 }];
+  const recovered = { running: false, result: null, recovered: true };
+  const gates = { b: { running: true, result: null }, [FINAL]: recovered };
+  assert.equal(finals(go(events, { gates })), 1);
+  assert.equal(finals(go(events, { gates: { ...gates, [FINAL]: { ...recovered, recovered: false } } })), 0);
+  assert.equal(finals(go(events, { gates: { ...gates, [FINAL]: { ...recovered, deferred: true } } })), 0);
+  assert.equal(finals(go(events, { gates: { ...gates, [FINAL]: { ...recovered, running: true } } })), 0);
+  assert.equal(finals(go(events, { gates, machineGates: { cap: 1, running: 1 } })), 0);
+  assert.equal(finals(go(events, { gates, hold: { reasons: ['disk /tmp: 3% space free (limit 10%)'] } })), 0);
+  assert.equal(finals(go([...events, ...through('b', D).slice(3)], { gates })), 0,
+    'a new integration head still observes the normal debounce');
+});
+
 test('storage hold prevents simultaneous unit and rolling final starts; final results still drain', () => {
   const hold = { reasons: ['disk /tmp: 3% space free (limit 10%)'] };
   const waiting = [...aInC, ...through('b', D).slice(0, 2)];
