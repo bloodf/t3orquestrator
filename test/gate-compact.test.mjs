@@ -159,3 +159,16 @@ test('compaction never executes a repository reference-transaction hook', (t) =>
   assert.equal(f.compact().compacted, true);
   assert.equal(fs.existsSync(marker), false);
 });
+
+
+test('an older delivered commit must be anchored in the current remote history', (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'later'), 'later published change');
+  f.run('add', 'later');
+  f.run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'later');
+  f.run('update-ref', 'refs/remotes/origin/main', f.run('rev-parse', 'HEAD'));
+  const unrelated = f.run('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', f.run('rev-parse', `${f.head}^{tree}`), '-m', 'unpublished');
+  assert.ok(f.compact({ deliveredCommit: unrelated, sourceRef: f.head }).error);
+  assert.equal(fs.existsSync(path.join(f.dir, 'clean')), true);
+  assert.equal(f.compact({ deliveredCommit: f.head, sourceRef: f.head }).compacted, true);
+});
