@@ -88,3 +88,10 @@ Restore uses the pinned objects and manifest, restores file modes, and never ove
 This is an explicit bounded operation, not a bulk maintenance selector or automatic disposal policy. It does not reclaim unique ignored payload. Old allocations with a device/inode mismatch remain blocked even after a host restart; this command adds no volume-identity override.
 
 `compact` and `restore` hold only the exact allocation lock, not the project lock. Admission and unrelated gates can proceed during file I/O; mutation or reuse of the selected allocation remains excluded. Reconcile and preserve retain their project-lock requirements. Run one compaction at a time per host to bound disk contention; do not run an older preservation command on a compacted allocation.
+
+
+### Prune one generated CLI output
+
+`orq gate-artifacts prune-cache <exact-allocation> --delivered-ref refs/remotes/origin/main --delivered-commit <published-sha> --source-ref <delivered-source-sha> --json`
+
+This removes only the root `.next-cli-build` directory when Git classifies it as ignored. It requires the same bound dead-owner reconciliation, released readers, unchanged directory/checkout identity, no live or unknown users, and public delivery proof as compaction. It refuses compacted allocations. The checkout must be idle for at least 30 minutes and not named by configuration or an unfinished verification. A missing or unreadable ledger/configuration refuses the operation. The allocation lock remains held throughout; the project admission lock is not taken. A durable receipt is written before deletion and marked removed afterward. Source, index, other caches and unique payload remain; an interrupted receipt does not claim successful removal. UNKNOWN allocations must not be selected without independently resolving their custody first.

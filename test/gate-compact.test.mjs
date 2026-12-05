@@ -15,7 +15,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const run = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
   run('init', '-q');
-  fs.writeFileSync(path.join(repo, '.gitignore'), '.orq/\nprivate/\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.orq/\nprivate/\n.next-cli-build/\n');
   for (const name of ['clean', 'dirty', 'staged', 'executable', 'hardlink', 'line\nbreak']) fs.writeFileSync(path.join(repo, name), `original ${name}`);
   fs.chmodSync(path.join(repo, 'executable'), 0o755);
   fs.symlinkSync('clean', path.join(repo, 'symlink'));
@@ -214,4 +214,58 @@ test('compact and restore coexist with project admission but exclude same-alloca
   });
   assert.ok(guarded >= 2);
   assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+});
+
+
+function cacheFixture(t) {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.repo, '.orq', 'ledger.jsonl'), '');
+  fs.writeFileSync(path.join(f.repo, '.orq', 'config.json'), '{}');
+  const cache = path.join(f.dir, '.next-cli-build');
+  fs.mkdirSync(cache);
+  fs.writeFileSync(path.join(cache, 'server.js'), 'generated');
+  const old = new Date(Date.now() - 3600000);
+  const age = (p) => {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) { fs.lutimesSync(p, old, old); return; }
+    if (st.isDirectory()) for (const n of fs.readdirSync(p)) age(path.join(p, n));
+    fs.utimesSync(p, old, old);
+  };
+  age(f.dir);
+  return { ...f, cache };
+}
+
+test('exact cache prune uses custody lock without blocking admission and preserves other allocation/source', async (t) => {
+  const f = cacheFixture(t);
+  const other = path.join(f.repo, '.orq', 'gate', 'unknown');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'keep'), 'unique');
+  let output = '';
+  const ctx = { cwd: f.repo, env: {}, deps: { compact: { processesUsing: () => [] } }, stdout: { write: (s) => { output += s; } } };
+  await withLock(projectLockPath(f.repo), async () => {
+    assert.equal(await gateArtifacts(['prune-cache', 'unit', '--delivered-ref', 'refs/remotes/origin/main', '--json'], ctx), 0, output);
+  });
+  const result = JSON.parse(output);
+  assert.equal(result.pruned, true);
+  assert.equal(JSON.parse(fs.readFileSync(result.receipt)).phase, 'removed');
+  assert.equal(fs.existsSync(f.cache), false);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+  assert.equal(fs.readFileSync(path.join(other, 'keep'), 'utf8'), 'unique');
+  assert.equal(readGateArtifact(f.repo, f.dir).state.phase, 'retained');
+});
+
+test('exact cache prune refuses live users, recent output, missing ledger, missing delivery and compacted allocations', (t) => {
+  const f = cacheFixture(t);
+  for (const extra of [{ processesUsing: () => [123] }, { deliveredRef: 'HEAD' }]) {
+    assert.ok(f.compact({ pruneCache: true, ...extra }).error);
+    assert.ok(fs.existsSync(f.cache));
+  }
+  fs.utimesSync(f.cache, new Date(), new Date());
+  assert.match(f.compact({ pruneCache: true }).error, /not idle/);
+  fs.rmSync(path.join(f.repo, '.orq', 'ledger.jsonl'));
+  assert.ok(f.compact({ pruneCache: true }).error);
+  assert.ok(fs.existsSync(f.cache));
+  assert.equal(f.compact().compacted, true);
+  assert.match(f.compact({ pruneCache: true }).error, /already journaled/);
+  assert.ok(fs.existsSync(f.cache));
 });
