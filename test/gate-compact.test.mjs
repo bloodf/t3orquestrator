@@ -49,6 +49,7 @@ test('exact compaction reclaims duplicate source and restores bytes, modes and u
   fs.linkSync(path.join(f.dir, 'hardlink'), path.join(f.dir, 'hardlink-copy'));
   const indexBefore = f.run('-C', f.dir, 'ls-files', '--stage');
   const statusBefore = f.git.gateStatus(f.dir);
+  const executableModeBefore = fs.statSync(path.join(f.dir, 'executable')).mode & 0o777;
   const result = f.compact();
   assert.equal(result.compacted, true, JSON.stringify(result));
   assert.ok(result.bytes > 0);
@@ -65,7 +66,7 @@ test('exact compaction reclaims duplicate source and restores bytes, modes and u
   assert.match(f.compact().error, /already journaled/);
   assert.equal(f.compact({ restore: true }).restored, true);
   assert.equal(f.git.gateStatus(f.dir), statusBefore);
-  assert.equal(fs.statSync(path.join(f.dir, 'executable')).mode & 0o777, 0o755);
+  assert.equal(fs.statSync(path.join(f.dir, 'executable')).mode & 0o777, executableModeBefore);
 });
 
 test('custody, identity and delivery uncertainty refuse without removing source', (t) => {
@@ -171,4 +172,22 @@ test('an older delivered commit must be anchored in the current remote history',
   assert.ok(f.compact({ deliveredCommit: unrelated, sourceRef: f.head }).error);
   assert.equal(fs.existsSync(path.join(f.dir, 'clean')), true);
   assert.equal(f.compact({ deliveredCommit: f.head, sourceRef: f.head }).compacted, true);
+});
+
+test('restore preserves explicit file modes under restrictive umask', (t) => {
+  const previous = process.umask(0o077);
+  try {
+    const f = fixture(t);
+    const expected = [['executable', 0o755], ['clean', 0o644]];
+    for (const [name, mode] of expected) fs.chmodSync(path.join(f.dir, name), mode);
+    const result = f.compact();
+    assert.equal(result.compacted, true, JSON.stringify(result));
+    for (const [name] of expected) assert.equal(fs.existsSync(path.join(f.dir, name)), false);
+    const restored = f.compact({ restore: true });
+    assert.equal(restored.restored, true, JSON.stringify(restored));
+    for (const [name, mode] of expected) {
+      assert.equal(fs.statSync(path.join(f.dir, name)).mode & 0o777, mode);
+      assert.equal(fs.readFileSync(path.join(f.dir, name), 'utf8'), `original ${name}`);
+    }
+  } finally { process.umask(previous); }
 });
