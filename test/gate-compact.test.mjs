@@ -378,3 +378,16 @@ test('exact output batch validates every target before removal and preserves rec
   assert.equal(f.compact({ restore: true }).restored, true);
   assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
 });
+
+
+test('untracked ancestor ignore rules refuse pruning even when committed rules ignore the output', (t) => {
+  const f = cacheFixture(t);
+  const relative = 'apps/shop/.output';
+  fs.mkdirSync(path.join(f.dir, relative), { recursive: true });
+  fs.writeFileSync(path.join(f.dir, relative, 'keep'), 'generated');
+  fs.writeFileSync(path.join(f.dir, 'apps/.gitignore'), '!shop/.output/');
+  assert.equal(f.compact().compacted, true);
+  ageCheckout(f.dir);
+  assert.match(f.compact({ pruneCache: true, cachePath: relative }).error, /untracked ignore rules/);
+  assert.equal(fs.readFileSync(path.join(f.dir, relative, 'keep'), 'utf8'), 'generated');
+});
