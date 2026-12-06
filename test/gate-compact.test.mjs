@@ -347,3 +347,34 @@ test('compacted cache rejects incomplete recovery, changed pin, live users and u
   assert.match(f.compact({ pruneCache: true }).error, /unsafe cache/);
   assert.equal(fs.readFileSync(path.join(f.cache + '-kept', 'server.js'), 'utf8'), 'generated');
 });
+
+
+test('exact output batch validates every target before removal and preserves recovery after pruning all three', async (t) => {
+  const f = cacheFixture(t);
+  const selected = ['apps/shop/.output', 'apps/packs/.output', '.output'];
+  for (const relative of selected) {
+    fs.mkdirSync(path.join(f.dir, relative), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, relative, 'server.js'), 'build output');
+  }
+  assert.equal(f.compact().compacted, true);
+  ageCheckout(f.dir);
+  const record = readGateArtifact(f.repo, f.dir);
+  const receipt = fs.readFileSync(record.state.compaction.receipt);
+  for (const cachePaths of [[selected[0], 'private'], [selected[0], selected[0]], ['.output', '.output/.output'], []]) {
+    assert.ok(f.compact({ pruneCache: true, cachePaths }).error);
+    for (const p of selected) assert.ok(fs.existsSync(path.join(f.dir, p)));
+  }
+  let output = '';
+  const ctx = { cwd: f.repo, env: {}, deps: { compact: { processesUsing: () => [] } }, stdout: { write: (s) => { output += s; } } };
+  assert.equal(await gateArtifacts(['prune-cache', 'unit', '--cache-paths', JSON.stringify(selected), '--delivered-ref', 'refs/remotes/origin/main', '--json'], ctx), 0, output);
+  const result = JSON.parse(output);
+  assert.equal(result.caches.length, 3);
+  for (const row of result.caches) {
+    assert.equal(fs.existsSync(row.cache), false);
+    assert.equal(JSON.parse(fs.readFileSync(row.receipt)).phase, 'removed');
+  }
+  assert.deepEqual(readGateArtifact(f.repo, f.dir), record);
+  assert.deepEqual(fs.readFileSync(record.state.compaction.receipt), receipt);
+  assert.equal(f.compact({ restore: true }).restored, true);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'clean'), 'utf8'), 'original clean');
+});
