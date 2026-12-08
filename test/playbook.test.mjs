@@ -12,7 +12,7 @@ const stub = (f) => read(f).match(/```\n([\s\S]*?)```/)?.[1];
 
 const ORCH = 'playbook/ORCHESTRATOR.md';
 const TEMPLATES = ['playbook/templates/work-order.md', 'playbook/templates/review-order.md', 'playbook/templates/decision-order.md'];
-const DOCS = ['BOOTSTRAP.md', ORCH, ...TEMPLATES];
+const DOCS = ['BOOTSTRAP.md', ORCH, 'playbook/AGENT.md', 'playbook/SUPERVISOR.md', ...TEMPLATES];
 
 test('playbook files stay within their line budgets', () => {
   assert.ok(lineCount('BOOTSTRAP.md') <= 25);
