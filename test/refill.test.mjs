@@ -105,10 +105,10 @@ test('starvation: one inbox message per 10 minutes per project, and orq status s
   const t3 = fakeT3(p);
   const first = await orq(['pump'], p, { exec: t3.exec });
   assert.equal(first.code, 0, first.out);
-  assert.match(first.out, /: note: starving: 3 free slots, 0 ready: append at least 3 units/);
+  assert.match(first.out, /: note: starving: 3 free slots, 0 ready: append up to 3 authorized independent units/);
   assert.equal(await inboxCount(p.repo), 1);
   const inbox = await fs.readFile(path.join(p.repo, '.orq', 'inbox.md'), 'utf8');
-  assert.match(inbox, /^orq: starving: 3 free slots, 0 ready: append at least 3 units to plan\.json now \(orq plan check\), then orq wait$/m);
+  assert.match(inbox, /^orq: starving: 3 free slots, 0 ready: append up to 3 authorized independent units to plan\.json \(orq plan check\), then orq wait; never invent scope to fill slots$/m);
   await orq(['pump'], p, { exec: t3.exec, now: NOW + 5 * MIN });
   assert.equal(await inboxCount(p.repo), 1); // within 10 minutes: not again
   await orq(['pump'], p, { exec: t3.exec, now: NOW + 11 * MIN });
@@ -135,10 +135,36 @@ test('starvation: inside a coordinator\'s orq wait it is a note on the wait\'s r
     deps: { exec: t3.exec, readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }) },
   });
   assert.equal(code, 0, out.join(''));
-  assert.match(out.join(''), /^note: starving: 3 free slots, 0 ready: append at least 3 units/m);
+  assert.match(out.join(''), /^note: starving: 3 free slots, 0 ready: append up to 3 authorized independent units/m);
   assert.doesNotMatch(out.join(''), /^message: /);
   assert.equal(await inboxCount(p.repo), 0);
   assert.equal(t3.calls.filter((c) => c === 'thread send').length, 0);
+});
+
+test('an authorized continuous goal yields for planning without waiting for its running worker; the reminder is throttled', async (t) => {
+  const p = await setup(t, { goal: 'Complete the remaining authorized integration work' });
+  const t3 = fakeT3(p, 'running');
+  let clock = NOW;
+  const execute = async () => {
+    const out = [];
+    const code = await run(['wait', '--max-seconds', '60'], {
+      stdout: { write: (x) => out.push(x) }, stderr: { write: (x) => out.push(x) },
+      env: p.env, cwd: p.repo, now: () => clock, sleep: async (ms) => { clock += ms; },
+      deps: { exec: t3.exec, readMachine: () => ({ cores: 8, availableMemBytes: 16 * GIB, load1: 0 }) },
+    });
+    assert.equal(code, 0, out.join(''));
+    return out.join('');
+  };
+  const first = await execute();
+  assert.match(first, /^planning: /);
+  assert.equal(clock, NOW, 'free capacity must reach the planner before the wait timeout');
+  assert.equal(t3.calls.filter((c) => c === 'thread start').length, 1);
+  assert.equal(t3.calls.filter((c) => c === 'thread interrupt').length, 0);
+  assert.equal(await inboxCount(p.repo), 0);
+  const second = await execute();
+  assert.match(second, /^timeout: 1 running/);
+  assert.doesNotMatch(second, /^planning: /m);
+  assert.equal(clock, NOW + MIN, 'a consumed reminder must not cause a busy loop');
 });
 
 test('a plan with enough startable units is not starving, and a non-continuous plan is never checked', async (t) => {
