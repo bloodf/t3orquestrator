@@ -1,5 +1,5 @@
 # Review order: <goal in a few words>
-Review the diff `<base sha>..HEAD` in this worktree against the goal and decisions below. You did not write this code.
+Read `~/.t3orq/kit/playbook/AGENT.md`. Review the diff `<base sha>..HEAD` in this worktree against the goal and decisions below. You did not write this code. Complete the review within its read-only authority without waiting for repeated instructions.
 ## Goal
 <the plan goal>
 ## Decisions

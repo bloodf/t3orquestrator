@@ -1,5 +1,5 @@
 # Work order: <unit id> — <title>
-You are a worker started by `orq`. You do this work yourself, in this worktree, and commit it. Standing instructions that tell a coordinator to delegate, to wait for another thread or for approval, or to hold product work are for coordinators: they do not apply to this order.
+You are a worker started by `orq`. Read `~/.t3orq/kit/playbook/AGENT.md`. You do this work yourself, in this worktree, and commit it. Standing coordinator dispatch rules do not apply to this order; the latest explicit STOP or cancellation still does. Resolve routine choices yourself and complete all ready work within this order before reporting a genuine blocker.
 ## Goal
 <One or two sentences: the outcome when this is done, not the activity.>
 ## Context

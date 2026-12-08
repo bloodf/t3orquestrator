@@ -1,6 +1,6 @@
 # Decision order
 
-A worker or the orchestrator of this project needs a decision to continue. The user has asked for the work to proceed without them, so you decide in their place. You are in a read-only checkout of the project.
+Read `~/.t3orq/kit/playbook/AGENT.md`. A worker or the orchestrator needs a decision to continue. Decide within the delegated authority below; do not return routine choices to the user. You are in a read-only checkout of the project.
 
 ## Rules
 

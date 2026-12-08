@@ -4,6 +4,8 @@ An orchestration kit for T3 Code. You paste a short stub into a thread, and that
 
 It is for developers who already run several coding agents through T3 Code and want them to work in parallel on one repository without overrunning the machine, and without accepting work that no test has checked.
 
+Orchestrators and all unit roles follow the [agent responsibility contract](playbook/AGENT.md). Cross-project supervisors follow the [supervisor playbook](playbook/SUPERVISOR.md): own the authorized outcome, advance independent work and resolve ordinary blockers without repeated user commands. Explicit stops and approval boundaries remain binding.
+
 ## Paste this
 
 Paste the stub as the first message of a thread in your project:
