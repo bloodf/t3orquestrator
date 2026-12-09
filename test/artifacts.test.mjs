@@ -393,3 +393,49 @@ test('production cleanup preserves dirty tracked, untracked and ignored bytes', 
     assert.equal(fs.readFileSync(path.join(f.dir, file), 'utf8'), 'sentinel');
   }
 });
+
+// A gate's own install (npm ci, a cache restore) is ignored dependency output of a committed checkout: it must not keep
+// the whole checkout and its install on disk after every passing gate. Anything else ignored still retains.
+test('production cleanup disposes a checkout holding only its own dependency installs', async (t) => {
+  const committed = (f) => {
+    const g = (...args) => execFileSync('git', ['-C', f.repo, ...args], { encoding: 'utf8' }).trim();
+    g('init', '-q');
+    fs.writeFileSync(path.join(f.repo, 'source.txt'), 'source');
+    fs.writeFileSync(path.join(f.repo, '.gitignore'), 'node_modules\n.next\nignored.env\n');
+    fs.mkdirSync(path.join(f.repo, 'pkg'));
+    fs.writeFileSync(path.join(f.repo, 'pkg', 'index.js'), '');
+    g('add', '.');
+    g('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+    return g('rev-parse', 'HEAD');
+  };
+  const gate = (f, body) => inFreshCheckout({
+    git: createGit({ exec: defaultExec }), repo: f.repo, workDir: f.dir,
+    sha: committed(f), share: { paths: [] }, foregroundCompleted: () => true,
+  }, body);
+  const install = (dir) => {
+    for (const p of ['node_modules/a/b', 'pkg/node_modules/c', '.next/cache']) fs.mkdirSync(path.join(dir, p), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'node_modules/a/b/f.js'), '');
+    fs.chmodSync(path.join(dir, 'node_modules/a/b/f.js'), 0o444); // an install store link is read-only
+    fs.writeFileSync(path.join(dir, 'pkg/node_modules/c/g.js'), '');
+  };
+
+  const clean = fixture(t);
+  assert.equal(await gate(clean, install), null);
+  assert.equal(fs.existsSync(clean.dir), false);
+
+  const mixed = fixture(t); // an ignored file outside an install still keeps the checkout, install included
+  assert.match(await gate(mixed, (dir) => { install(dir); fs.writeFileSync(path.join(dir, 'ignored.env'), 'keep'); }), /ignored content/);
+  assert.equal(fs.readFileSync(path.join(mixed.dir, 'ignored.env'), 'utf8'), 'keep');
+  assert.equal(fs.existsSync(path.join(mixed.dir, 'node_modules/a/b/f.js')), true);
+
+  const linked = fixture(t); // a link carrying an install name is never followed
+  const elsewhere = path.join(linked.repo, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.writeFileSync(path.join(elsewhere, 'keep.js'), 'keep');
+  assert.match(await gate(linked, (dir) => fs.symlinkSync(elsewhere, path.join(dir, 'node_modules'))), /ignored content/);
+  assert.equal(fs.readFileSync(path.join(elsewhere, 'keep.js'), 'utf8'), 'keep');
+
+  const failed = fixture(t); // abnormal completion never touches the install
+  await assert.rejects(gate(failed, (dir) => { install(dir); throw new Error('boom'); }), /boom/);
+  assert.equal(fs.existsSync(path.join(failed.dir, 'node_modules/a/b/f.js')), true);
+});

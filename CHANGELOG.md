@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A passing gate whose setup installed dependencies no longer keeps its whole checkout. Disposal refused any ignored content, so every gate with `checks.setup` (an `npm ci`, a store or clone restore) left its checkout and `node_modules` under `.orq/gate/`, blocked the next gate of that unit until reconcile moved it to `.orq/preserved-gates/`, where it stayed for good. When ignored `node_modules`, `.pnpm-store`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.vite` or `.parcel-cache` directories are the only content beyond the commit, they are removed and the checkout goes. Any dirty, untracked or other ignored path still retains the checkout with its install.
+
 ## [0.26.0] - 2026-12-04
 
 ### Added
