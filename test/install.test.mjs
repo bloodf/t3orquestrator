@@ -272,12 +272,17 @@ test('paths with line breaks are refused', { skip: WINDOWS }, (t) => {
 test('the uncommitted-changes note is only for a new kit; an existing different kit is not upgraded', (t) => {
   const s = setup(t);
   assert.equal(s.install().code, 0);
-  assert.equal(spawnSync('git', ['-C', s.kit, 'checkout', '-q', '--detach', 'HEAD~1']).status, 0);
+  const commit = spawnSync('git', ['-C', s.kit, '-c', 'user.name=Installer Test',
+    '-c', 'user.email=installer@example.invalid', '-c', 'core.hooksPath=/dev/null',
+    'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Local kit fixture'], { encoding: 'utf8' });
+  assert.equal(commit.status, 0, commit.stderr);
+  const existingHead = git(s.kit, 'rev-parse', 'HEAD');
   const r = s.install();
   assert.equal(r.code, 0, r.err);
   assert.doesNotMatch(r.out, /source checkout has uncommitted/);
   assert.match(r.out, /orq update --to/);
-  assert.notEqual(git(s.kit, 'rev-parse', 'HEAD'), SOURCE_HEAD);
+  assert.notEqual(existingHead, SOURCE_HEAD);
+  assert.equal(git(s.kit, 'rev-parse', 'HEAD'), existingHead);
 });
 
 test('it never edits shell config: a prefix off PATH only prints the line to add', (t) => {
