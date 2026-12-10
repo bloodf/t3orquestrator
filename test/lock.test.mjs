@@ -274,3 +274,25 @@ test('withRunnerLock: waits for a pump holder, refuses a non-pump holder at once
   release();
   await waiting;
 });
+
+
+test('withRunnerLock retries when the pump releases between contention and owner inspection', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'runner.lock');
+  let release;
+  let ready;
+  const entered = new Promise((resolve) => { ready = resolve; });
+  const pumping = withLock(file, () => new Promise((resolve) => { release = resolve; ready(); }), { record: { pump: true } });
+  await entered;
+  const readFile = fs.readFile.bind(fs);
+  let reads = 0;
+  t.mock.method(fs, 'readFile', async (...args) => {
+    if (args[0] === file && ++reads === 2) {
+      release();
+      await pumping;
+    }
+    return readFile(...args);
+  });
+  assert.equal(await withRunnerLock(file, async () => 'ran'), 'ran');
+  assert.equal(reads >= 2, true);
+});
