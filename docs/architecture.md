@@ -32,10 +32,8 @@ flowchart LR
 1. **Entry and CLI dispatch (`bin/orq.mjs`, `lib/cli.mjs`, `lib/commands/*.mjs`).**
    `bin/orq.mjs` invokes `run(argv, ctx)` in `lib/cli.mjs`. `lib/cli.mjs` registers all subcommands in a plain `commands` map and supplies default I/O ports via `withDefaults(ctx)` (`now`, `stdin`, `deps.exec`, `deps.which`, `deps.homedir`, `deps.readMachine`). Command handlers parse flags, load state, call pure domain functions, and delegate side effects to adapters.
 2. **Pure domain core.**
-   Core decision logic takes plain objects and returns new plain objects or action lists without mutating inputs or doing direct network/subprocess I/O:
-   - Scheduling and state transitions: `lib/tick.mjs`, `lib/tick-gates.mjs`, `lib/tick-util.mjs`, `lib/domain/lifecycle/state.mjs` (pure event reducer), `lib/plan-shape.mjs`, `lib/plan-guard.mjs`, `lib/claims.mjs`, `lib/evidence-check.mjs`, `lib/worker-status.mjs`, `lib/authors.mjs`.
-   - Model routing and capability rules: `lib/route.mjs`, `lib/registry.mjs`, `lib/tiers.mjs`, `lib/health.mjs`, `lib/policy.mjs`, `lib/usage.mjs`, `lib/limits.mjs`.
-   - Config validation and admission math: `lib/config.mjs` (validators), `lib/probe.mjs`, `lib/pressure.mjs`, `lib/gating-cap.mjs`.
+   Planning validation and dependency/overlap rules live in `lib/domain/planning/validation.mjs` and `lib/domain/planning/graph.mjs`. Lifecycle transitions live in `lib/domain/lifecycle/state.mjs`. These modules consume data and return decisions without filesystem or subprocess operations.
+   Scheduling (`lib/tick.mjs`) and routing (`lib/route.mjs`) also compute decisions from supplied observations. Existing flat modules such as `lib/claims.mjs`, `lib/config.mjs`, `lib/probe.mjs`, `lib/pressure.mjs`, and `lib/gating-cap.mjs` still combine pure helpers with I/O; they are not fully separated domain modules.
 3. **Imperative shell and infrastructure adapters.**
    Subprocess execution, file locking, atomic persistence, detached gates, and cleanup accept injected dependencies where available:
    - Effect execution and reconciliation: `lib/effects.mjs`, `lib/launch.mjs`, `lib/reconcile.mjs`, `lib/wait-threads.mjs`, `lib/refill.mjs`.
@@ -58,9 +56,9 @@ These are enforced boundaries, covered by `test/planning-boundary.test.mjs` and 
 ### 1. Planning
 
 - **Ubiquitous language:** *Plan*, *Unit*, *Work Order*, *Dependency DAG*, *Paths*, *Forbidden Fence*, *Claims*, *Plan Shape*, *Replaced-Plan Guard*.
-- **Key modules:** `lib/plan.mjs`, `lib/plan-shape.mjs`, `lib/plan-guard.mjs`, `lib/claims.mjs`, `lib/evidence-check.mjs`, `lib/commands/plan.mjs`.
+- **Key modules:** `lib/domain/planning/graph.mjs`, `lib/domain/planning/validation.mjs`, `lib/infrastructure/planning/order-files.mjs`, `lib/plan.mjs`, `lib/plan-shape.mjs`, `lib/plan-guard.mjs`, `lib/claims.mjs`, `lib/evidence-check.mjs`, `lib/commands/plan.mjs`.
 - **Core invariants:**
-  - Every unit has a valid slug ID (`integration` and `verification-*` are reserved), a known `job` class from `playbook/routing.json`, non-empty `paths`, an `evidence` command, and a work-order file (`<= 40` lines) whose real path stays inside `.orq/`.
+  - Every unit has a valid slug ID (`verification-*` is rejected by plan validation; `integration` is reserved by `orq wait`), a known `job` class from `playbook/routing.json`, non-empty `paths`, an `evidence` command, and a work-order file (`<= 40` lines) whose real path stays inside `.orq/`.
   - Dependencies form an acyclic DAG; parallel units (with no ancestry relationship and not already integrated/dropped) must have disjoint `paths`.
   - `paths` communicates intended scope (`outside-paths` is a review flag, except for dependency manifests/lockfiles which fail the gate); `forbidden` is the hard gate fence.
   - `lib/plan-guard.mjs` prevents overwriting an unarchived running plan with a new request that drops units known to the ledger.
@@ -68,7 +66,7 @@ These are enforced boundaries, covered by `test/planning-boundary.test.mjs` and 
 ### 2. Execution and scheduling
 
 - **Ubiquitous language:** *Ledger*, *Unit State*, *Attempt*, *Launch*, *Nudge/Feedback*, *Tick*, *Action/Effect*, *Start Reservation*, *Pump*.
-- **Key modules:** `lib/ledger.mjs`, `lib/tick.mjs`, `lib/tick-gates.mjs`, `lib/tick-util.mjs`, `lib/effects.mjs`, `lib/launch.mjs`, `lib/reconcile.mjs`, `lib/wait-threads.mjs`, `lib/refill.mjs`, `lib/commands/wait.mjs`, `lib/commands/pump.mjs`, `lib/commands/start.mjs`.
+- **Key modules:** `lib/domain/lifecycle/state.mjs`, `lib/infrastructure/ledger.mjs`, `lib/ledger.mjs`, `lib/tick.mjs`, `lib/tick-gates.mjs`, `lib/tick-util.mjs`, `lib/effects.mjs`, `lib/launch.mjs`, `lib/reconcile.mjs`, `lib/wait-threads.mjs`, `lib/refill.mjs`, `lib/commands/wait.mjs`, `lib/commands/pump.mjs`, `lib/commands/start.mjs`.
 - **Core invariants:**
   - `.orq/ledger.jsonl` is an append-only event log; all plan and unit state is derived deterministically by folding events (`queued -> running <-> blocked -> gating -> passed -> integrated`, plus `failed` and `dropped`).
   - `tick()` is a pure function: given the current plan, derived state, thread observations, gate verdicts, registry, leases, and clock, it computes new ledger events and declarative side-effect actions.
@@ -92,7 +90,7 @@ These are enforced boundaries, covered by `test/planning-boundary.test.mjs` and 
 - **Core invariants:**
   - Gates judge only committed bytes between a unit's base and branch head in a fresh detached checkout, never uncommitted worktree edits.
   - Each gate step runs in its own detached POSIX process group and kills the group on exit or timeout so background services do not leak.
-  - `lib/scan.mjs` inspects the diff and raises reviewable flags (`skipped-test`, `placeholder`, `deleted-test`, `test-weakened`, `evidence-target-changed`, `outside-paths`, `flaky`, `no-evidence`, `pre-existing-failures`) without hiding raw evidence.
+  - `lib/scan.mjs` raises diff flags (`skipped-test`, `placeholder`, `deleted-test`, `test-weakened`, `evidence-target-changed`). `lib/gate.mjs` adds `outside-paths` and `flaky`; `lib/baseline.mjs` adds `pre-existing-failures`. Gate verdict handling in `lib/tick-gates.mjs` and `lib/summary.mjs` handles `no-evidence`. Raw evidence remains available.
   - Before merging into `orq/<planId>/integration`, `lib/strip-credit.mjs` strips tool/model attribution trailers from new unit commits while keeping commit trees byte-identical.
   - Opt-in `checks.reuse` fingerprints the full checkout and toolchain in controller memory only; on-disk receipts never authorize skipping a required check.
 
@@ -137,7 +135,7 @@ The codebase applies SOLID principles using plain functions and narrow data cont
 - **Open/Closed:** Job rules (`playbook/routing.json`), tool slot catalogs (`playbook/tools.json`), ledger event handlers (`UNIT_EVENTS` in `lib/domain/lifecycle/state.mjs`), and CLI subcommands (`commands` in `lib/cli.mjs`) extend via declarative tables.
 - **Liskov Substitution:** Injected adapters (`exec`, `git`, `t3`, `fetch`, `readMachine`, `readStorage`) keep uniform contracts so offline test doubles behave identically to production adapters.
 - **Interface Segregation:** Pure functions accept only the narrow fields or callbacks they need (for example `{ exists, readFile }` or `{ now, running }`), not global singletons.
-- **Dependency Inversion:** High-level policies (`tick`, `route`, `ledger`, `config`) depend on plain data structures and injected function ports, never directly importing concrete subprocess or network implementations.
+- **Dependency Inversion:** Extracted planning and lifecycle rules consume data or injected validators; `lib/tick.mjs` and `lib/route.mjs` compute decisions from observations. `lib/plan.mjs` and `lib/ledger.mjs` are compatibility facades wiring domain rules to infrastructure. `lib/config.mjs` remains a mixed module with I/O dependencies.
 
 `npm test` uses the offline preload (`node --test --import ./test/support/offline.mjs`), which blocks `globalThis.fetch`, host maintenance scripts, and system `lsof` calls unless explicitly injected or enabled in dedicated maintenance tests.
 

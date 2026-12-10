@@ -77,8 +77,8 @@ The framework embeds no model or provider names in core code or playbook instruc
 `t3orquestrator` is maintained with open-source hygiene and minimal complexity:
 
 - **Zero dependencies, Node `>= 22` ESM:** standard library only, `.mjs` modules, no build step.
-- **Offline-first TDD:** `npm test` runs `node --test` with an offline preload (`test/support/offline.mjs`) that blocks accidental network access and host cleanup side effects.
-- **DDD boundaries & pragmatic SOLID:** pure domain logic (planning, ledger transitions, routing, admission judgment) is separated from thin, injectable infrastructure adapters (`t3`, `git`, filesystem store, detached gates).
+- **Offline-first TDD:** `npm test` runs `node --test` with an offline preload (`test/support/offline.mjs`) that replaces global fetch and selected host commands; it is not a network sandbox.
+- **DDD boundaries & pragmatic SOLID:** planning and lifecycle transitions have explicit domain/infrastructure boundaries. Other contexts migrate incrementally; admission modules still combine decision helpers with host I/O.
 - **Privacy gate:** `sh scripts/check-privacy.sh` enforces that no personal paths, hostnames, private IPs, or account identifiers enter the repository.
 
 See [Architecture](docs/architecture.md) and [Contributing](CONTRIBUTING.md) for the full design and contributor workflow.

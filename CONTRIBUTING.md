@@ -32,15 +32,15 @@ Write tests first for every behavioral change and bug fix:
 
 ## DDD vocabulary and boundaries
 
-Read [Architecture](docs/architecture.md) before making structural changes. Keep domain rules separated from infrastructure adapters across the five bounded contexts:
+Read [Architecture](docs/architecture.md) before making structural changes. Planning and lifecycle transitions have explicit domain/infrastructure boundaries. The table below guides further separation across five contexts; several flat modules still contain both pure helpers and I/O:
 
 | Context | Ubiquitous language | Where pure rules belong | Where I/O belongs |
 |---|---|---|---|
-| **Planning** | Plan, Unit, Work Order, Dependency DAG, `paths`, `forbidden`, Claims, Plan Shape | Shape, DAG cycle, overlap, readiness, and replaced-plan checks | Reading `.orq/plan.json` / `.orq/orders/` and symlink containment checks |
-| **Execution & Scheduling** | Ledger, Unit State, Attempt, Launch, Feedback/Nudge, Tick, Action, Start Reservation | Append-only event folding (`lib/domain/lifecycle/state.mjs`) and pure `tick()` decisions (`lib/tick.mjs`) | Executing effects (`lib/effects.mjs`), T3 thread calls (`lib/t3.mjs`), lease persistence |
+| **Planning** | Plan, Unit, Work Order, Dependency DAG, `paths`, `forbidden`, Claims, Plan Shape | Shape validation (`lib/domain/planning/validation.mjs`), DAG/overlap/readiness (`lib/domain/planning/graph.mjs`), and replaced-plan checks | Reading `.orq/plan.json`; work-order reads and symlink containment (`lib/infrastructure/planning/order-files.mjs`) |
+| **Execution & Scheduling** | Ledger, Unit State, Attempt, Launch, Feedback/Nudge, Tick, Action, Start Reservation | Append-only event folding (`lib/domain/lifecycle/state.mjs`) and pure `tick()` decisions (`lib/tick.mjs`) | Executing effects (`lib/effects.mjs`), T3 thread calls (`lib/t3.mjs`), ledger persistence (`lib/infrastructure/ledger.mjs`), lease persistence |
 | **Routing & Registry** | Provider Instance, Model Key (`instance::model`), Job Class, Tier (`1`–`4`), Family, Earned Tier, Health Record, Headroom, Capability Slot | Tier/family/health/headroom ranking (`lib/route.mjs`, `lib/registry.mjs`, `lib/health.mjs`) | Reading T3 caches, EasyCLI HTTP calls, writing `registry.json` |
-| **Verification & Integration** | Unit Gate, Final Gate, Detached Gate Checkout, Verdict, Flags, Baseline, Credit Stripping, Verification Request, Ship | Diff scanning (`lib/scan.mjs`), baseline comparison (`lib/baseline.mjs`), check-plan validation | Clean checkouts, process-group spawning (`lib/gate.mjs`, `lib/gaterun.mjs`), git merges (`lib/integrate.mjs`) |
-| **Admission & Safety** | Controller Generation Fence, Lease, Admission Hold, Cooperative Resource Budget, Advisory Peer, Salvage | Pressure/storage/budget judgment (`lib/pressure.mjs`, `lib/probe.mjs`, `lib/config.mjs`) | Host probes, file locks (`lib/lock.mjs`), atomic writes (`lib/store.mjs`), cleanup/salvage |
+| **Verification & Integration** | Unit Gate, Final Gate, Detached Gate Checkout, Verdict, Flags, Baseline, Credit Stripping, Verification Request, Ship | Diff scanning (`lib/scan.mjs`), baseline comparison and check-plan validation helpers (their modules also perform I/O) | Clean checkouts, process-group spawning (`lib/gate.mjs`, `lib/gaterun.mjs`), git merges (`lib/integrate.mjs`) |
+| **Admission & Safety** | Controller Generation Fence, Lease, Admission Hold, Cooperative Resource Budget, Advisory Peer, Salvage | Pressure/storage/budget judgment helpers (currently mixed with I/O in `lib/pressure.mjs`, `lib/probe.mjs`, `lib/config.mjs`) | Host probes, file locks (`lib/lock.mjs`), atomic writes (`lib/store.mjs`), cleanup/salvage |
 
 Do not blur these boundaries—for example, never put `t3` CLI parsing inside routing or ledger reducers, and never let tests bypass controller fences or privacy rules.
 
