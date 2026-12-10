@@ -161,14 +161,15 @@ test('owner records need a positive integer pid and a non-empty token', async (t
   }
 });
 
-test('takeover is serialized by the guard: a second taker waits out the first', async (t) => {
+test('takeover is serialized by the guard: a second taker waits out the first', { timeout: 30000 }, async (t) => {
   const dir = await tmp(t);
   const lock = path.join(dir, 'l.lock');
   await owner(lock, { pid: deadPid, token: 'x' });
   const events = [];
   let aSlept;
   const aSleptP = new Promise((r) => { aSlept = r; });
-  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+  let firstFinished;
+  const firstFinishedP = new Promise((r) => { firstFinished = r; });
   let second;
   const first = withLock(lock, async () => { events.push('first-in'); }, {
     isAlive,
@@ -176,13 +177,13 @@ test('takeover is serialized by the guard: a second taker waits out the first', 
       events.push('seam');
       second = withLock(lock, async () => { events.push('second-in'); }, {
         isAlive,
-        sleep: async (ms) => { aSlept(); await delay(ms); },
+        sleep: async () => { aSlept(); await firstFinishedP; },
       });
-      await Promise.race([aSleptP, delay(300)]);
+      await aSleptP;
       events.push('seam-end');
     },
   });
-  await first;
+  try { await first; } finally { firstFinished(); }
   await second;
   assert.ok(events.indexOf('second-in') > events.indexOf('seam-end'), events.join(','));
   assert.deepEqual(events.filter((e) => e.endsWith('-in')), ['first-in', 'second-in']);
@@ -272,4 +273,26 @@ test('withRunnerLock: waits for a pump holder, refuses a non-pump holder at once
   assert.ok(Date.now() - started < 2000);
   release();
   await waiting;
+});
+
+
+test('withRunnerLock retries when the pump releases between contention and owner inspection', async (t) => {
+  const dir = await tmp(t);
+  const file = path.join(dir, 'runner.lock');
+  let release;
+  let ready;
+  const entered = new Promise((resolve) => { ready = resolve; });
+  const pumping = withLock(file, () => new Promise((resolve) => { release = resolve; ready(); }), { record: { pump: true } });
+  await entered;
+  const readFile = fs.readFile.bind(fs);
+  let reads = 0;
+  t.mock.method(fs, 'readFile', async (...args) => {
+    if (args[0] === file && ++reads === 2) {
+      release();
+      await pumping;
+    }
+    return readFile(...args);
+  });
+  assert.equal(await withRunnerLock(file, async () => 'ran'), 'ran');
+  assert.equal(reads >= 2, true);
 });

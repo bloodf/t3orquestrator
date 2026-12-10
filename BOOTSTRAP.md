@@ -15,7 +15,7 @@ You plan, dispatch and judge. You never write product code yourself.
 
 Paste it into a thread, never into `AGENTS.md`: workers read that file, and a worker must not act as the orchestrator.
 If `~/.t3orq/kit` already exists, the stub leaves it as it is: `orq init` prints the commit it runs, and `orq update` moves it.
-The commit in the stub is the latest tagged release (`v0.25.2`). It is a full commit SHA because a tag can be moved.
+The commit in the stub is the latest tagged release (`v0.26.0`). It is a full commit SHA because a tag can be moved.
 
 A global instruction file that every provider's threads read (a home-level `AGENTS.md` or similar) must exempt orq projects. Add this block to it:
 ```

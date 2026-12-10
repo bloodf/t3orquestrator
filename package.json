@@ -11,6 +11,7 @@
     "orq": "bin/orq.mjs"
   },
   "scripts": {
+    "orq:install": "node scripts/install.mjs",
     "test": "node --test --import ./test/support/offline.mjs"
   }
 }

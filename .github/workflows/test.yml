@@ -26,4 +26,4 @@ jobs:
         run: |
           test "$RUNNER_ARCH" = "ARM64"
           test "$(node -p process.arch)" = "arm64"
-      - run: node --test
+      - run: npm test

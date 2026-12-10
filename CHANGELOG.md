@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Source installer (`node scripts/install.mjs` or `npm run orq:install`) with an exact-commit local kit, user-local launcher, repeat-install preservation, offline functional tests, and installation documentation.
+- Contributor guides describing domain vocabulary, TDD and dependency boundaries, with updated README and onboarding instructions.
+
+### Changed
+
+- Planning validation and lifecycle event transitions now live in domain modules. Filesystem work-order inspection and ledger persistence live in infrastructure adapters; existing exports, symlink containment, event formats and locking contracts are preserved.
+- CI uses `npm test` so the same offline preload protects local and hosted test runs. The lock takeover test uses explicit synchronization instead of a timing race.
+
 ### Fixed
 
 - A passing gate whose setup installed dependencies no longer keeps its whole checkout. Disposal refused any ignored content, so every gate with `checks.setup` (an `npm ci`, a store or clone restore) left its checkout and `node_modules` under `.orq/gate/`, blocked the next gate of that unit until reconcile moved it to `.orq/preserved-gates/`, where it stayed for good. When ignored `node_modules`, `.pnpm-store`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.vite` or `.parcel-cache` directories are the only content beyond the commit, they are removed and the checkout goes. Any dirty, untracked or other ignored path still retains the checkout with its install.
