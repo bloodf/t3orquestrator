@@ -138,7 +138,7 @@ function publishKit(kit, sha, tmp) {
   const original = lstatOrNull(kit);
   const into = path.join(tmp, 'kit');
   gitOrFail(tmp, ['init', '--quiet', '--template=', '--', into], 'git init failed');
-  gitOrFail(into, ['fetch', '--quiet', '--no-tags', '--', SOURCE, 'HEAD'], 'fetch of the source commit failed');
+  gitOrFail(into, ['fetch', '--quiet', '--no-tags', '--update-shallow', '--', SOURCE, 'HEAD'], 'fetch of the source commit failed');
   if (gitOrFail(into, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'], 'fetch of the source commit failed') !== sha) {
     throw new Fail('the source checkout moved while installing; run the installer again');
   }

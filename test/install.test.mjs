@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { install as installInProcess } from '../scripts/install.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
@@ -307,4 +307,18 @@ test('a relative source origin is resolved against the source checkout', (t) => 
   assert.equal(r.status, 0, r.stderr);
   assert.equal(git(s.kit, 'remote', 'get-url', 'origin'), path.join(s.root, 'upstream'));
   assert.equal(git(s.kit, 'tag', '--list'), '', 'no tags copied from the source');
+});
+
+
+test('installs from a shallow source checkout without network access', (t) => {
+  const s = setup(t);
+  const src = path.join(s.root, 'shallow source');
+  const clone = spawnSync('git', ['clone', '-q', '--depth=1', '--no-tags', pathToFileURL(REPO).href, src], { encoding: 'utf8' });
+  assert.equal(clone.status, 0, clone.stderr);
+  assert.equal(git(src, 'rev-parse', '--is-shallow-repository'), 'true');
+  fs.copyFileSync(SCRIPT, path.join(src, 'scripts', 'install.mjs'));
+  const r = spawnSync(process.execPath, [path.join(src, 'scripts', 'install.mjs'), '--prefix', s.prefix], { env: s.env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(git(s.kit, 'rev-parse', 'HEAD'), git(src, 'rev-parse', 'HEAD'));
+  assert.equal(runShim(s, 'version').status, 0);
 });
