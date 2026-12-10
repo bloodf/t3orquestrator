@@ -8,7 +8,7 @@
 // 2. The shim: <prefix>/bin/orq (orq.cmd on Windows), default prefix ~/.local. It runs `node <kit>/bin/orq.mjs`, so the
 //    kit's ESM files and playbook are used in place. Only a shim identical to the one this script writes is accepted.
 // Everything is checked before anything is written, then checked again under locks on the kit and the shim, so two
-// installs never interleave. A failure after the kit was published removes that fresh kit only while it is unchanged.
+// cooperating installs never interleave. A failure after publication preserves the kit for a later retry.
 // It never uses sudo, edits shell config, schedules maintenance or reaches the network.
 import fs from 'node:fs';
 import os from 'node:os';
