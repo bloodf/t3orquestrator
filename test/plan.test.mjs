@@ -163,3 +163,20 @@ test('share must be true or false, like setup', () => {
   const bad = check({ goal: 'g', units: [unit('a', { share: 'no' }), unit('b', { share: false, paths: ['b/**'] })] });
   assert.deepEqual(bad.errors, ['unit a: share must be true or false']);
 });
+
+test('normalized paths reach the injected order reader only after containment succeeds', () => {
+  const calls = [];
+  const result = validatePlan({ goal: 'g', units: [
+    unit('a', { order: '.orq/../outside' }),
+    unit('b', { order: '.orq/units/../b.md' }),
+  ] }, {
+    jobs, cwd: NOWHERE,
+    exists(file) { calls.push(['exists', file]); return true; },
+    readFile(file) { calls.push(['read', file]); return 'line\n'.repeat(41); },
+  });
+  assert.deepEqual(result.errors, [
+    'unit a: order must be a file under .orq/',
+    'unit b: work order has 41 lines, limit is 40',
+  ]);
+  assert.deepEqual(calls, [['exists', '.orq/b.md'], ['read', '.orq/b.md']]);
+});
