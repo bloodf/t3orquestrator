@@ -1,14 +1,16 @@
 # t3orquestrator
 
-An orchestration kit for T3 Code. You paste a short stub into a thread, and that thread becomes an orchestrator. It plans each request, hands the work to worker threads on the models you have enabled, and judges the results. A small zero-dependency Node CLI, `orq`, does the deterministic part: it counts threads, routes models, gates results and merges them.
+An open-source, zero-dependency orchestration kit for T3 Code. You paste a short bootstrap stub into a project thread, turning that thread into an orchestrator that plans requests, dispatches work to isolated worker threads across your enabled providers, and judges verified results. A deterministic Node.js (`>= 22`, native ESM) CLI, `orq`, handles admission, routing, gating, integration, and cleanup.
 
-It is for developers who already run several coding agents through T3 Code and want them to work in parallel on one repository without overrunning the machine, and without accepting work that no test has checked.
+It is built for developers running multiple coding agents through T3 Code who want parallel progress on one repository without overloading the host or accepting unverified changes.
 
-Orchestrators and all unit roles follow the [agent responsibility contract](playbook/AGENT.md). Cross-project supervisors follow the [supervisor playbook](playbook/SUPERVISOR.md): own the authorized outcome, advance independent work and resolve ordinary blockers without repeated user commands. Explicit stops and approval boundaries remain binding.
+Orchestrators and unit roles follow the [agent responsibility contract](playbook/AGENT.md). Cross-project supervisors follow the [supervisor playbook](playbook/SUPERVISOR.md): own the authorized outcome, advance independent work, and resolve ordinary blockers without repeated commands while honoring explicit stops and approval boundaries.
 
-## Paste this
+## Quick start
 
-Paste the stub as the first message of a thread in your project:
+### Option 1: Bootstrap a T3 Code project thread
+
+Paste this stub as the first message of a thread in your project:
 
 ```
 You are the orchestrator for this project.
@@ -20,56 +22,82 @@ If step 1 or 2 fails, say why in one line and continue by hand: one worker threa
 You plan, dispatch and judge. You never write product code yourself.
 ```
 
-Never put it in `AGENTS.md`, because workers read that file (see [BOOTSTRAP.md](BOOTSTRAP.md)). The stub pins an exact commit. Read that commit before you run it: see [SECURITY.md](SECURITY.md).
+Never place this stub in `AGENTS.md`: worker threads read `AGENTS.md` and must not act as orchestrators (see [BOOTSTRAP.md](BOOTSTRAP.md)). The stub pins an exact release commit SHA (`v0.26.0`); inspect that commit before running it (see [SECURITY.md](SECURITY.md)).
 
-## What happens after you paste
+### Option 2: Run or install from a local source checkout
 
-1. The thread fetches the kit and runs `orq init`. It shows which of your providers it will use, then asks you once how far it may go on its own. It can open a draft pull request. It can also have a model from another family review the work and send workers to fix the findings. Or it can also merge once the host's checks pass.
-2. It syncs the providers, models and tools you have enabled. Each job is then routed to a model by job class and tier.
-3. For each request it first asks you, once, the few questions that change what gets built or how it is accepted, each with the answer it will assume. Then it writes a plan, usually one unit. `orq` runs each unit in its own worker thread and git worktree. In bun projects, worktrees link `node_modules` from your main checkout instead of installing it again; in pnpm projects each worktree and gate installs its own from the machine's pnpm store (about a second); in npm projects gates and worktrees hard-link `node_modules` from one install per lockfile in the project's install store.
-4. `orq` gates every result: it runs the unit's evidence command in a clean checkout of the worker's commit. Passing units are merged into an integration branch. A worker that ends its turn without committing is told to continue in the same thread. A failed gate goes back to the same worker once, then to a fresh worker one tier up. Only after that does the orchestrator decide. When a thread hits a limit, fails or stops responding, the unit continues on another model from the commits that thread left.
-5. Questions do not wait for you. When a worker needs a decision, the orchestrator gets it from the strongest model you have enabled (`orq ask`) and records it. Only what must stay with you reaches you, and always in the orchestrator's thread: destructive actions, spending, and anything beyond the mode you chose. Turn this off with `orq config set questions user`.
-6. The orchestrator finishes in the mode you chose and reports what it decided, including the decisions taken without you. When your request is bigger than one plan, it stores that as a standing goal and keeps planning the next part until nothing of it is left to build.
+`t3orquestrator` has zero runtime and zero development dependencies (`package.json` is `"private": true` and does not require a package registry). From a local clone, you can invoke the CLI directly with Node `>= 22`:
 
-Read [How it works](docs/how-it-works.md) for the full sequence.
+```sh
+git clone https://github.com/bloodf/t3orquestrator.git
+cd t3orquestrator
+node bin/orq.mjs --help
+npm test
+```
+
+For a local machine install from source, use the repository's local installer (`node scripts/install.mjs`) when present, or follow the step-by-step setup in [Getting Started](docs/getting-started.md).
+
+## How a request runs
+
+1. **Initialize and sync.** The orchestrator runs `orq init` to detect T3, machine thread slots, project checks, and dependency-sharing eligibility, then asks you once to pick an autonomy mode (`draft`, `review-fix`, `review-fix-merge`, or `continuous`). It syncs your enabled T3 providers, models, and tools via `orq sync`.
+2. **Plan continuously.** For each request, the orchestrator asks only the few material questions not already answered by the request, codebase, or memory (at most five), then appends independent vertical slices with disjoint `paths` to `.orq/plan.json` (plus work orders under `.orq/orders/`) so ready units make use of available slots. Tightly coupled changes stay in one unit.
+3. **Run workers in isolated worktrees.** `orq wait` routes each ready unit by job class, tier, health record, and account usage headroom, then starts a T3 worker thread in its own git worktree. Dependency handling follows each package manager's verified safety profile: bun worktrees symlink `node_modules` from the main checkout; pnpm worktrees and gates install per checkout from the local pnpm store; npm worktrees and gates hard-link `node_modules` from a per-lockfile install store under `.orq/deps/`; yarn is untested and not shared.
+4. **Gate and integrate.** When a worker completes, a detached gate checks out the committed bytes in a clean checkout and runs `checks.setup` (unless `"setup": false`), the unit's `evidence` command, and `checks.unit`. Passing units have tool/model credit trailers stripped from their new commits and merge into the integration branch. A worker that ends without committing is nudged once in the same thread. A failed gate returns feedback to the same worker once, then escalates to a fresh worker one tier up; only a third gate failure escalates to orchestrator judgment. Provider failures, stalls, or limits reroute to another eligible model while preserving commits already made.
+5. **Decide without blocking.** Routine questions go through `orq ask` to the strongest enabled model (or to the orchestrator itself if it is on that tier) and are recorded for the summary. Only destructive actions, spending, and actions beyond the chosen autonomy mode wait on you, always in the orchestrator thread. Switch to manual questions with `orq config set questions user`.
+6. **Verify and finish.** When units integrate, `checks.full` qualifies the integration head. The orchestrator then finishes according to the autonomy mode (`draft` PR, cross-family `review-fix`, `review-fix-merge`, or per-passing-head `continuous` shipping via `orq ship`). For multi-plan roadmaps, a standing `goal` keeps planning the next slices until the goal is complete.
+
+Read [Getting Started](docs/getting-started.md) for onboarding, [How it works](docs/how-it-works.md) for the operational lifecycle, and [Architecture](docs/architecture.md) for code structure and boundaries.
 
 ## Requirements
 
-- T3 Code
-- Node >= 22
-- git
+- T3 Code (`t3` CLI available via `$T3CODE_CLI_PATH`, `~/.t3/bin/t3`, or `PATH`)
+- Node.js `>= 22`
+- `git`
+- POSIX shell environment (for detached gate process groups and maintenance scripts)
 
-## Status and limits
+## Boundaries and limitations
 
-- Early release (0.x). Interfaces and file formats may change between releases.
-- Resource admission, safe cleanup and [Gortex navigation](docs/gortex.md) follow the supported T3 workflow. [Resource limits](docs/resource-safety.md) distinguish cooperative accounting from unavailable OS enforcement.
-- Tested on macOS against one T3 Code nightly. There has been no testing on Windows.
-- The `t3` CLI is not a stable interface. A T3 Code update can break the adapter. [docs/t3-surface.md](docs/t3-surface.md) records the version it was verified against.
-- Workers run in T3's full-access mode: they edit files and run commands without asking. Use this only in projects where you would let an agent work unattended.
-- A global agent instruction file that mandates another dispatch or routing procedure conflicts with the playbook. Exempt projects that use this kit from it with the block in [BOOTSTRAP.md](BOOTSTRAP.md), on every provider the orchestrators run on.
-- Some providers report no model list to T3 Code. The orchestrator then asks you once for the model names you run there.
-- The gate runs project code as you; it is not a sandbox. See [SECURITY.md](SECURITY.md).
-- There is no token-usage accounting, because T3's CLI does not expose token usage. Account limits are read from T3's own usage probe, so routing skips a model at its limit until the reset: see [Account usage](docs/scheduling.md#account-usage).
-- The thread cap is a ceiling, not a target: `orq wait` starts gates only one at a time while the machine is under pressure (load per core, Linux pressure stall information, macOS CPU busy and memory pressure), and no new worker or gate while memory is short, a disk it writes to is under 10% free bytes or inodes, or a service you told it to protect stops answering, and names a less loaded machine when you list peers. See [Machine pressure, protected services and peers](docs/scheduling.md#machine-pressure-protected-services-and-peers).
-- The machine-wide thread cap counts only threads `orq` started. Threads you start by hand are not counted. A project can also set its own, lower cap (`orq config set cap <n>`).
-- Worktrees of finished work (integrated or dropped units, reviews and decisions that ended, archived plans; only branches this project's ledgers name) and unused gate checkouts are removed by `orq wait` as the plan runs and by `orq plan archive`; branches always stay. Uncommitted work in one is first saved as a patch under `.orq/salvage/`; files git ignores go with the worktree. `orq worktree prune --force` runs the same cleanup on demand and reports the space freed; `orq config set cleanup false` turns it off. See [Cleanup](docs/how-it-works.md#cleanup).
-- Machine maintenance ships with the kit: `orq maint install` schedules temp cleanup, the worktree and gate cache prune of every orq project, and the watchdog. Run it once per machine, and again after each kit upgrade; nothing else is needed. See [maint](docs/commands.md#maint).
-- A shared `node_modules` is a symlink into your main checkout: a thread can write through it. npm and yarn projects are never shared. Turn sharing off with `orq config set share null`. See [SECURITY.md](SECURITY.md).
-- T3's CLI cannot set a model's reasoning effort, so every thread runs at the provider's default.
-- A thread that stays silent for twice `stallMinutes` (default 20) is given up. Raise it for projects with single commands that run longer.
+- **Early release (`0.x`).** CLI subcommands, config schemas, and `.orq/` state formats may change between releases.
+- **Platform support.** The offline test suite runs in CI on Linux (`ubuntu-latest`) and macOS (`macos-latest`, ARM64) across Node 22 and 24. Live T3 Code integration was observed on macOS and Linux against specific T3 Code nightlies (see [T3 surface](docs/t3-surface.md)). Windows is untested.
+- **Unstable T3 CLI surface.** T3 Code's `t3` CLI is not a versioned public contract; T3 updates can break the adapter in `lib/t3.mjs`. T3 does not expose token-usage counts or a CLI flag for reasoning effort, and interrupting a running thread (`t3_thread_interrupt`) is available only through in-thread MCP tools, not the CLI. Account quota limits are read best-effort from T3's local usage probe caches (see [Account usage](docs/scheduling.md#account-usage)).
+- **Security and trust boundaries.** Workers run in T3's full-access mode (editing files and running commands without interactive prompts). Gates run project commands as your user without an OS sandbox. Machine state under `~/.t3orq/` is shared across projects on the host. Use `t3orquestrator` only in repositories you trust (or run inside a VM/container). Read [SECURITY.md](SECURITY.md) before unattended use.
+- **Cooperative admission, not OS enforcement.** The thread cap counts only threads started by `orq` (hand-started T3 threads are not counted; per-project lower caps can be set with `orq config set cap <n>`). Pressure, low-disk, and protected-service holds throttle or pause new starts, and the opt-in `resourceBudget` feature provides cooperative accounting only—`requireEnforcement: true` is rejected because portable OS cgroup/PID/memory enforcement per T3 job is not available. `orq stop` fences local controller dispatch (`terminationVerified: false`) and does not kill running T3 threads or processes. See [Resource safety](docs/resource-safety.md).
+- **Local controller authority.** Controller locks and generation fences apply only to one local checkout. Separate clones on other machines are not a distributed consensus system; `orq peers` is advisory and cross-host send-then-drop transfer is unsupported.
+- **Shared dependency caveats.** In bun projects, a linked `node_modules` points into your main checkout and a worker can write through it; disable sharing with `orq config set share null`. npm, pnpm, and yarn `node_modules` are never symlink-shared.
+- **Global instruction file conflicts.** If a user-level instruction file mandates another dispatch or routing loop, add the exemption block in [BOOTSTRAP.md](BOOTSTRAP.md) on every provider your orchestrators use.
+- **Provider limits and silent threads.** Providers that report `models: []` require one-time manual registration (`orq model add`). A thread silent for twice `stallMinutes` (default `20`) is given up and rerouted; raise `stallMinutes` for long single commands.
+- **Cleanup and maintenance.** Finished `orq/*` worktrees and unused gate checkouts are pruned automatically after saving uncommitted tracked/non-ignored edits to `.orq/salvage/` (branches are never deleted; `orq config set cleanup false` disables automatic sweeps). Run `orq maint install` once per machine (and again after kit updates) to schedule temp cleanup, cache pruning, and the watchdog; see [maint](docs/commands.md#maint) and [Cleanup](docs/how-it-works.md#cleanup).
 
 ## Models and providers
 
-The framework names no models or providers. It discovers what is enabled on your machine and works from that. Suggestions for specific models and tools live only in the dated files `playbook/suggestions.json` and `playbook/tools.json`. Before you let automated threads use a subscription, read [Provider terms](docs/provider-terms.md).
+The framework embeds no model or provider names in core code or playbook instructions. It discovers what is enabled on your machine and routes by tier, family, health record, and usage headroom. Dated, optional suggestions live only in `playbook/suggestions.json` and `playbook/tools.json`. Before letting automated threads run on any subscription, review [Provider terms](docs/provider-terms.md).
+
+## Engineering principles
+
+`t3orquestrator` is maintained with open-source hygiene and minimal complexity:
+
+- **Zero dependencies, Node `>= 22` ESM:** standard library only, `.mjs` modules, no build step.
+- **Offline-first TDD:** `npm test` runs `node --test` with an offline preload (`test/support/offline.mjs`) that blocks accidental network access and host cleanup side effects.
+- **DDD boundaries & pragmatic SOLID:** pure domain logic (planning, ledger transitions, routing, admission judgment) is separated from thin, injectable infrastructure adapters (`t3`, `git`, filesystem store, detached gates).
+- **Privacy gate:** `sh scripts/check-privacy.sh` enforces that no personal paths, hostnames, private IPs, or account identifiers enter the repository.
+
+See [Architecture](docs/architecture.md) and [Contributing](CONTRIBUTING.md) for the full design and contributor workflow.
 
 ## Documentation
 
-- [How it works](docs/how-it-works.md): the agent and `orq`, the life of a request, state, slots, autonomy modes, the gate
-- [Scheduling](docs/scheduling.md): unit states, the cap, failure handling, what `orq wait` returns
-- [Commands](docs/commands.md): every `orq` command, its output and exit codes
-- [Provider terms](docs/provider-terms.md): accounts, credentials and automated use
-- [Example profile](docs/example-profile.md): a worked illustration of sync, tiers and routing
-- [T3 surface](docs/t3-surface.md): what was observed of the T3 Code CLI and tools
+- [Getting Started](docs/getting-started.md): prerequisites, local source setup, first-run `init`/`sync`, and daily commands
+- [Bootstrap](BOOTSTRAP.md): pinned paste stub and global instruction file exemption block
+- [Architecture](docs/architecture.md): system boundaries, bounded contexts (DDD), functional core / imperative shell, and module layout
+- [How it works](docs/how-it-works.md): agent vs `orq`, request lifecycle, state files, dependency sharing, cleanup, autonomy modes, and the gate
+- [Scheduling](docs/scheduling.md): unit state machine, concurrency caps, pressure/storage/peers, routing, account usage, and failure ladders
+- [Commands](docs/commands.md): complete `orq` CLI reference, output formats, and exit codes
+- [Resource safety](docs/resource-safety.md): preservation rules, cooperative admission vs OS enforcement, stop fencing, and reuse boundaries
+- [Start recovery](docs/start-recovery.md) and [Gate recovery](docs/gate-recovery.md): reconciling uncertain starts and interrupted gates
+- [Provider terms](docs/provider-terms.md): accounts, credentials, and disabling instances
+- [T3 surface](docs/t3-surface.md): observed T3 Code CLI and MCP behavior
+- [EasyCLI quota](docs/easycli-quota.md): optional external quota polling
+- [Example profile](docs/example-profile.md): worked illustration of sync, tiers, and routing
+- [Gortex](docs/gortex.md): optional code-navigation integration with T3
 
 ## Project
 
