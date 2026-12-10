@@ -8,7 +8,7 @@
 flowchart LR
   User["User / Supervisor"] --> Orch["Orchestrator Thread (Playbook)"]
   Orch -->|"plan.json, orders/, orq commands"| CLI["orq CLI (bin/orq.mjs -> lib/cli.mjs)"]
-  CLI --> Core["Pure Domain Core (plan, ledger, tick, route, config)"]
+  CLI --> Core["Domain policies (planning, lifecycle, scheduling, routing)"]
   CLI --> Shell["Imperative Shell & Adapters (effects, gaterun, t3, git, store)"]
   Shell -->|"t3 thread start/send/show/list"| T3["T3 Code Host & Workers"]
   Shell -->|"clean checkout + checks"| Gate["Detached Gate Runner"]
@@ -33,19 +33,23 @@ flowchart LR
    `bin/orq.mjs` invokes `run(argv, ctx)` in `lib/cli.mjs`. `lib/cli.mjs` registers all subcommands in a plain `commands` map and supplies default I/O ports via `withDefaults(ctx)` (`now`, `stdin`, `deps.exec`, `deps.which`, `deps.homedir`, `deps.readMachine`). Command handlers parse flags, load state, call pure domain functions, and delegate side effects to adapters.
 2. **Pure domain core.**
    Core decision logic takes plain objects and returns new plain objects or action lists without mutating inputs or doing direct network/subprocess I/O:
-   - Scheduling and state transitions: `lib/tick.mjs`, `lib/tick-gates.mjs`, `lib/tick-util.mjs`, `lib/ledger.mjs` (pure event reducer), `lib/plan-shape.mjs`, `lib/plan-guard.mjs`, `lib/claims.mjs`, `lib/evidence-check.mjs`, `lib/worker-status.mjs`, `lib/authors.mjs`.
+   - Scheduling and state transitions: `lib/tick.mjs`, `lib/tick-gates.mjs`, `lib/tick-util.mjs`, `lib/domain/lifecycle/state.mjs` (pure event reducer), `lib/plan-shape.mjs`, `lib/plan-guard.mjs`, `lib/claims.mjs`, `lib/evidence-check.mjs`, `lib/worker-status.mjs`, `lib/authors.mjs`.
    - Model routing and capability rules: `lib/route.mjs`, `lib/registry.mjs`, `lib/tiers.mjs`, `lib/health.mjs`, `lib/policy.mjs`, `lib/usage.mjs`, `lib/limits.mjs`.
    - Config validation and admission math: `lib/config.mjs` (validators), `lib/probe.mjs`, `lib/pressure.mjs`, `lib/gating-cap.mjs`.
 3. **Imperative shell and infrastructure adapters.**
-   Subprocess execution, file locking, atomic persistence, detached gates, and cleanup live at the edges and accept injected dependencies so tests run completely offline:
+   Subprocess execution, file locking, atomic persistence, detached gates, and cleanup accept injected dependencies where available:
    - Effect execution and reconciliation: `lib/effects.mjs`, `lib/launch.mjs`, `lib/reconcile.mjs`, `lib/wait-threads.mjs`, `lib/refill.mjs`.
    - Host/tool adapters: `lib/t3.mjs`, `lib/t3-log.mjs`, `lib/git.mjs`, `lib/integrate.mjs`, `lib/strip-credit.mjs`, `lib/ship.mjs`, `lib/easycli.mjs`.
-   - Persistence and concurrency control: `lib/store.mjs`, `lib/lock.mjs`, `lib/paths.mjs`, `lib/controller.mjs`, `lib/leases.mjs`, `lib/archive.mjs`, `lib/archive-move.mjs`.
+   - Persistence and concurrency control: `lib/infrastructure/ledger.mjs`, `lib/store.mjs`, `lib/lock.mjs`, `lib/paths.mjs`, `lib/controller.mjs`, `lib/leases.mjs`, `lib/archive.mjs`, `lib/archive-move.mjs`.
    - Detached verification and resource/cleanup subsystems: `lib/gate.mjs`, `lib/gaterun.mjs`, `lib/gate-checkout.mjs`, `lib/artifacts.mjs`, `lib/admission.mjs`, `lib/resource-budget.mjs`, `lib/resource-host.mjs`, `lib/share.mjs`, `lib/dep-store.mjs`, `lib/cleanup.mjs`, `lib/salvage.mjs`, `lib/maint.mjs`.
 
 ### Evolving domain/infrastructure boundaries
 
-Most modules already follow strict purity, while a few older modules still sit across the boundary—for example, `lib/plan.mjs` currently combines pure plan/DAG/glob-overlap validation with `node:fs` symlink resolution (`realOf` / `underOrq`). Ongoing refactoring separates pure domain rules from filesystem/process infrastructure adapters behind thin facade entry points while preserving CLI contracts and zero-dependency simplicity.
+Planning rules live in `lib/domain/planning/graph.mjs` and `validation.mjs`. They consume work-order observations prepared by `lib/infrastructure/planning/order-files.mjs`; the adapter resolves symlinks and checks containment before reading a file. `lib/plan.mjs` preserves the public validation API and supplies the claims validator.
+
+Unit transitions live in `lib/domain/lifecycle/state.mjs`, with no module dependencies. `lib/infrastructure/ledger.mjs` handles locked persistence and archive fencing. `lib/ledger.mjs` preserves the public API; scheduling and authorship helpers import lifecycle rules directly.
+
+These are enforced boundaries, covered by `test/planning-boundary.test.mjs` and `test/lifecycle-domain.test.mjs`. Other contexts still use the existing flat modules, some combining pure helpers with I/O. This is an incremental migration, not a claim that every module has been separated. Keep the compatibility facades until callers can migrate without changing stored events or command behavior.
 
 ## Bounded contexts (DDD) and ubiquitous language
 
@@ -130,9 +134,11 @@ Understanding what `t3orquestrator` deliberately does **not** guarantee is essen
 The codebase applies SOLID principles using plain functions and narrow data contracts rather than class hierarchies or frameworks:
 
 - **Single Responsibility:** Small focused modules (generally under ~200 lines) separate validation, state reduction, routing, gating, git operations, and T3 adaptation.
-- **Open/Closed:** Job rules (`playbook/routing.json`), tool slot catalogs (`playbook/tools.json`), ledger event handlers (`UNIT_EVENTS` in `lib/ledger.mjs`), and CLI subcommands (`commands` in `lib/cli.mjs`) extend via declarative tables.
+- **Open/Closed:** Job rules (`playbook/routing.json`), tool slot catalogs (`playbook/tools.json`), ledger event handlers (`UNIT_EVENTS` in `lib/domain/lifecycle/state.mjs`), and CLI subcommands (`commands` in `lib/cli.mjs`) extend via declarative tables.
 - **Liskov Substitution:** Injected adapters (`exec`, `git`, `t3`, `fetch`, `readMachine`, `readStorage`) keep uniform contracts so offline test doubles behave identically to production adapters.
 - **Interface Segregation:** Pure functions accept only the narrow fields or callbacks they need (for example `{ exists, readFile }` or `{ now, running }`), not global singletons.
 - **Dependency Inversion:** High-level policies (`tick`, `route`, `ledger`, `config`) depend on plain data structures and injected function ports, never directly importing concrete subprocess or network implementations.
 
-All tests run offline via `npm test` (`node --test --import ./test/support/offline.mjs`), which blocks `globalThis.fetch`, host maintenance scripts, and system `lsof` calls unless explicitly injected or enabled in dedicated maintenance tests.
+`npm test` uses the offline preload (`node --test --import ./test/support/offline.mjs`), which blocks `globalThis.fetch`, host maintenance scripts, and system `lsof` calls unless explicitly injected or enabled in dedicated maintenance tests.
+
+The offline preload is not a network sandbox. It replaces global fetch and selected host commands; tests must still use isolated paths and injected adapters for other I/O.

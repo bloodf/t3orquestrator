@@ -82,13 +82,13 @@ function shimText(kit) {
   return `#!/bin/sh\n# ${MARKER}\nexec node '${entry.replaceAll("'", "'\\''")}' "$@"\n`;
 }
 
-// -> 'absent' | 'same' | 'ours'; a file this script did not write, or a symlink, is refused
+// Existing launchers must match byte for byte. A marker alone never authorizes overwriting local edits.
 function shimState(shim, text) {
   let st;
   try { st = fs.lstatSync(shim); } catch { return 'absent'; }
   const body = st.isFile() ? fs.readFileSync(shim, 'utf8') : null;
-  if (body === null || !body.includes(MARKER)) throw new Fail(`${shim} exists and was not written by this installer; not touching it`);
-  return body === text ? 'same' : 'ours';
+  if (body !== text) throw new Fail(`${shim} exists and was not written by this installer or has been modified; not touching it`);
+  return 'same';
 }
 
 function cloneKit(kit, sha) {
@@ -114,7 +114,8 @@ function writeShim(shim, text) {
   const tmp = `${shim}.tmp-${process.pid}`;
   try {
     fs.writeFileSync(tmp, text, { mode: 0o755, flag: 'wx' });
-    fs.renameSync(tmp, shim);
+    fs.linkSync(tmp, shim); // Refuse a file created since preflight instead of replacing it.
+    fs.unlinkSync(tmp);
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
@@ -154,9 +155,9 @@ export function install(argv, out = (s) => process.stdout.write(`${s}\n`)) {
       if (state === 'empty') fs.mkdirSync(kit);
       throw new Fail(`could not write ${shim}: ${e.message}; the new kit was rolled back`);
     }
-    out(`shim ${shimNow === 'ours' ? 'updated' : 'installed'} at ${shim}`);
+    out(`shim installed at ${shim}`);
   }
-  if (!onPath(bin)) out(`note: ${bin} is not on your PATH. Add it in your shell's config, for example:\n  export PATH="${bin}:$PATH"`);
+  if (!onPath(bin)) out(`note: ${bin} is not on your PATH. Add it in your shell's config, for example:\n  export PATH='${bin.replaceAll("'", "'\\''")}':"$PATH"`);
   out('next: in a project root, run: orq init');
 }
 

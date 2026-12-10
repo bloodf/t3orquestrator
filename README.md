@@ -35,7 +35,7 @@ node bin/orq.mjs --help
 npm test
 ```
 
-For a local machine install from source, use the repository's local installer (`node scripts/install.mjs`) when present, or follow the step-by-step setup in [Getting Started](docs/getting-started.md).
+Install the checked-out commit with `node scripts/install.mjs`, or `npm run orq:install`. It creates a local kit and an `orq` launcher without sudo, shell-config edits or maintenance schedules. Existing kits and modified launchers are preserved. See [Installation](docs/installation.md) for paths, upgrades and removal, then [Getting started](docs/getting-started.md) for project setup.
 
 ## How a request runs
 
@@ -85,7 +85,8 @@ See [Architecture](docs/architecture.md) and [Contributing](CONTRIBUTING.md) for
 
 ## Documentation
 
-- [Getting Started](docs/getting-started.md): prerequisites, local source setup, first-run `init`/`sync`, and daily commands
+- [Installation](docs/installation.md): source install, paths, upgrades and removal
+- [Getting started](docs/getting-started.md): prerequisites, local source setup, first-run `init`/`sync`, and daily commands
 - [Bootstrap](BOOTSTRAP.md): pinned paste stub and global instruction file exemption block
 - [Architecture](docs/architecture.md): system boundaries, bounded contexts (DDD), functional core / imperative shell, and module layout
 - [How it works](docs/how-it-works.md): agent vs `orq`, request lifecycle, state files, dependency sharing, cleanup, autonomy modes, and the gate

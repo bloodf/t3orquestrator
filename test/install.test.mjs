@@ -94,6 +94,17 @@ test('a foreign file at the shim path is refused before the kit is cloned', (t) 
   assert.equal(fs.existsSync(s.kit), false);
 });
 
+test('a modified generated shim is preserved even when its ownership comment remains', (t) => {
+  const s = setup(t);
+  assert.equal(s.install().code, 0);
+  const edited = fs.readFileSync(s.shim, 'utf8') + '\n# local customization\n';
+  fs.writeFileSync(s.shim, edited);
+  const r = s.install();
+  assert.notEqual(r.code, 0);
+  assert.equal(fs.readFileSync(s.shim, 'utf8'), edited);
+  assert.equal(git(s.kit, 'rev-parse', 'HEAD'), SOURCE_HEAD);
+});
+
 test('a symlink at the kit path to an installed kit is used, not replaced; a broken one is refused', { skip: WINDOWS }, (t) => {
   const s = setup(t);
   const real = path.join(s.root, 'real kit');

@@ -42,7 +42,7 @@ npm test
 sh scripts/check-privacy.sh
 ```
 
-No `npm install` or build step is required. Where the repository includes `scripts/install.mjs`, you can also use `node scripts/install.mjs` for a local source install on your machine. Set `T3ORQ_HOME` to an absolute path if you want machine-wide state stored outside `~/.t3orq`.
+No `npm install` or build step is required. Run `node scripts/install.mjs` to install this checkout's committed version. See [Installation](installation.md) for options and preservation rules. Set `T3ORQ_HOME` to an absolute path if you want machine-wide state stored outside `~/.t3orq`.
 
 ## First-run initialization
 

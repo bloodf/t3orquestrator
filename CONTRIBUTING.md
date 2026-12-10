@@ -18,7 +18,7 @@ node --test --import ./test/support/offline.mjs test/<name>.test.mjs
 ```
 
 What the offline preload (`test/support/offline.mjs`) enforces:
-- `globalThis.fetch` throws, so no test can accidentally reach the network (pass a fake `fetch` via `ctx.deps.fetch` when testing HTTP behavior).
+- `globalThis.fetch` throws, so tests using global fetch cannot accidentally reach the network (pass a fake `fetch` via `ctx.deps.fetch` when testing HTTP behavior).
 - Unscoped host maintenance script launches (`maint/tmp-churn.sh`, `maint/disk-clean.sh`) and `lsof -w` are stubbed so tests never touch your host's real temp/disk state unless explicitly running maintenance tests with isolated test roots.
 
 ## TDD workflow
@@ -37,7 +37,7 @@ Read [Architecture](docs/architecture.md) before making structural changes. Keep
 | Context | Ubiquitous language | Where pure rules belong | Where I/O belongs |
 |---|---|---|---|
 | **Planning** | Plan, Unit, Work Order, Dependency DAG, `paths`, `forbidden`, Claims, Plan Shape | Shape, DAG cycle, overlap, readiness, and replaced-plan checks | Reading `.orq/plan.json` / `.orq/orders/` and symlink containment checks |
-| **Execution & Scheduling** | Ledger, Unit State, Attempt, Launch, Feedback/Nudge, Tick, Action, Start Reservation | Append-only event folding (`lib/ledger.mjs`) and pure `tick()` decisions (`lib/tick.mjs`) | Executing effects (`lib/effects.mjs`), T3 thread calls (`lib/t3.mjs`), lease persistence |
+| **Execution & Scheduling** | Ledger, Unit State, Attempt, Launch, Feedback/Nudge, Tick, Action, Start Reservation | Append-only event folding (`lib/domain/lifecycle/state.mjs`) and pure `tick()` decisions (`lib/tick.mjs`) | Executing effects (`lib/effects.mjs`), T3 thread calls (`lib/t3.mjs`), lease persistence |
 | **Routing & Registry** | Provider Instance, Model Key (`instance::model`), Job Class, Tier (`1`–`4`), Family, Earned Tier, Health Record, Headroom, Capability Slot | Tier/family/health/headroom ranking (`lib/route.mjs`, `lib/registry.mjs`, `lib/health.mjs`) | Reading T3 caches, EasyCLI HTTP calls, writing `registry.json` |
 | **Verification & Integration** | Unit Gate, Final Gate, Detached Gate Checkout, Verdict, Flags, Baseline, Credit Stripping, Verification Request, Ship | Diff scanning (`lib/scan.mjs`), baseline comparison (`lib/baseline.mjs`), check-plan validation | Clean checkouts, process-group spawning (`lib/gate.mjs`, `lib/gaterun.mjs`), git merges (`lib/integrate.mjs`) |
 | **Admission & Safety** | Controller Generation Fence, Lease, Admission Hold, Cooperative Resource Budget, Advisory Peer, Salvage | Pressure/storage/budget judgment (`lib/pressure.mjs`, `lib/probe.mjs`, `lib/config.mjs`) | Host probes, file locks (`lib/lock.mjs`), atomic writes (`lib/store.mjs`), cleanup/salvage |
@@ -49,7 +49,7 @@ Do not blur these boundaries—for example, never put `t3` CLI parsing inside ro
 Apply SOLID principles directly with plain ESM functions and small data objects—do not introduce classes, DI containers, or speculative abstractions when a plain function suffices:
 
 - **Single Responsibility:** Give each module one clear reason to change. Aim for small files (under ~200 lines) and small functions (under ~50 lines); split only when responsibilities genuinely diverge.
-- **Open/Closed:** Prefer declarative data tables and registries (`playbook/routing.json`, `playbook/tools.json`, `UNIT_EVENTS` in `lib/ledger.mjs`, `commands` in `lib/cli.mjs`) over sprawling `if/else` chains when adding new jobs, commands, or events.
+- **Open/Closed:** Prefer declarative data tables and registries (`playbook/routing.json`, `playbook/tools.json`, `UNIT_EVENTS` in `lib/domain/lifecycle/state.mjs`, `commands` in `lib/cli.mjs`) over sprawling `if/else` chains when adding new jobs, commands, or events.
 - **Liskov Substitution:** Keep injected adapter contracts (`exec`, `git`, `t3`, `fetch`, `readMachine`, `readStorage`) uniform between production implementations and test doubles, including error behavior.
 - **Interface Segregation:** Pass narrow inputs or capability objects (`{ exists, readFile }`, `{ now, running }`) to pure functions instead of broad context objects.
 - **Dependency Inversion:** Pure domain modules depend on plain values and injected function ports, never directly importing concrete subprocess, filesystem, or network implementations. Keep I/O thin at the edges.
