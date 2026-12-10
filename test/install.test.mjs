@@ -159,28 +159,19 @@ test('an unwritable shim directory is refused before the kit is cloned', { skip:
   assert.deepEqual(fs.readdirSync(bin), []);
 });
 
-test('a failed shim write rolls the fresh kit back', async (t) => {
+test('a failed shim write preserves the published kit for retry', async (t) => {
   const s = setup(t);
   const r = await installWithFailingShim(s);
-  assert.match(r.error?.message ?? '', /rolled back/);
-  assert.equal(fs.existsSync(s.kit), false);
-  assert.deepEqual(fs.readdirSync(s.orqHome), []);
+  assert.match(r.error?.message ?? '', /left in place/);
+  assert.equal(git(s.kit, 'rev-parse', 'HEAD'), SOURCE_HEAD);
   assert.equal(fs.existsSync(s.shim), false);
 });
-
-test('rollback restores a pre-existing empty kit directory itself', async (t) => {
+test('a failed shim write preserves ignored data in the published kit', async (t) => {
   const s = setup(t);
-  fs.mkdirSync(s.kit, { recursive: true, mode: 0o700 });
-  const before = fs.statSync(s.kit);
-  const r = await installWithFailingShim(s);
-  assert.match(r.error?.message ?? '', /rolled back/);
-  const after = fs.statSync(s.kit);
-  assert.equal(after.ino, before.ino);
-  assert.equal(after.mode, before.mode);
-  assert.deepEqual(fs.readdirSync(s.kit), []);
-  assert.deepEqual(fs.readdirSync(s.orqHome), ['kit']);
+  const r = await installWithFailingShim(s, () => fs.writeFileSync(path.join(s.kit, 'adopted.log'), 'keep'));
+  assert.match(r.error?.message ?? '', /left in place/);
+  assert.equal(fs.readFileSync(path.join(s.kit, 'adopted.log'), 'utf8'), 'keep');
 });
-
 test('rollback leaves a fresh kit that was changed before the failure', async (t) => {
   const s = setup(t);
   const r = await installWithFailingShim(s, () => fs.writeFileSync(path.join(s.kit, 'adopted.txt'), 'mine'));

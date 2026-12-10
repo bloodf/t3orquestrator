@@ -39,7 +39,7 @@ It stops before it writes anything when:
 - a parent of the kit or shim path is a file, or cannot be read.
 - `--prefix` is not absolute, the kit or prefix path contains a NUL or line break, or an option is unknown (exit 2).
 
-If the shim cannot be written after a fresh kit was published, that kit is removed again (an empty directory that was there before is put back) and the installer exits 1. If the new kit was changed in the meantime, it is left in place and the error says so.
+If the shim cannot be written after a fresh kit was published, the kit is left in place and the installer exits 1. Rerun the installer to finish the launcher. Published kits are never deleted as rollback; this also preserves ignored files and Git metadata added by other processes.
 
 ## What it never does
 

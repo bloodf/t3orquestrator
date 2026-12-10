@@ -133,10 +133,9 @@ function originFor(source) {
   return remote || path.isAbsolute(url) ? url : path.resolve(source, url);
 }
 
-// Builds the kit in a private temp dir beside it, then publishes it with one rename. A pre-existing empty directory
-// is moved aside, not deleted, so a rollback can put the very same directory back.
-// -> { tmp, aside } for rollback; the caller removes tmp.
+// Build privately, then publish without moving user-owned directories into temporary cleanup.
 function publishKit(kit, sha, tmp) {
+  const original = lstatOrNull(kit);
   const into = path.join(tmp, 'kit');
   gitOrFail(tmp, ['init', '--quiet', '--template=', '--', into], 'git init failed');
   gitOrFail(into, ['fetch', '--quiet', '--no-tags', '--', SOURCE, 'HEAD'], 'fetch of the source commit failed');
@@ -145,24 +144,21 @@ function publishKit(kit, sha, tmp) {
   }
   gitOrFail(into, ['checkout', '--quiet', '--detach', '--end-of-options', sha], 'checkout failed');
   gitOrFail(into, ['remote', 'add', '--', 'origin', originFor(SOURCE)], 'setting origin failed');
-  let aside = null;
-  if (fs.existsSync(kit)) { aside = path.join(tmp, 'empty'); fs.renameSync(kit, aside); } // kitState proved it empty
+  const current = lstatOrNull(kit);
+  if (original) {
+    if (!current || !current.isDirectory() || current.isSymbolicLink()
+        || current.dev !== original.dev || current.ino !== original.ino
+        || fs.readdirSync(kit).length !== 0) {
+      throw new Fail(`kit destination changed during installation: ${kit}; left in place`);
+    }
+    fs.rmdirSync(kit); // Non-recursive: refuses a directory populated since the check.
+  } else if (current) {
+    throw new Fail(`kit destination appeared during installation: ${kit}; left in place`);
+  }
   try { fs.renameSync(into, kit); } catch (e) {
-    if (aside) fs.renameSync(aside, kit);
+    if (original && !lstatOrNull(kit)) fs.mkdirSync(kit, { mode: original.mode & 0o777 });
     throw e;
   }
-  return aside;
-}
-
-// Undo publishKit, but only while the kit is still exactly what this run published.
-function rollbackKit(kit, sha, ino, tmp, aside) {
-  const st = lstatOrNull(kit);
-  const unchanged = st && st.isDirectory() && st.ino === ino && git(kit, ['rev-parse', 'HEAD']).out === sha
-    && git(kit, ['status', '--porcelain', '--untracked-files=all']).out === '';
-  if (!unchanged) return false;
-  fs.renameSync(kit, path.join(tmp, 'rolled-back'));
-  if (aside) fs.renameSync(aside, kit);
-  return true;
 }
 
 function writeShim(shim, text) {
@@ -213,8 +209,8 @@ function installLocked({ kit, shim, text, sha, out, deps }) {
     if (git(SOURCE, ['status', '--porcelain']).out !== '') out(`note: the source checkout has uncommitted changes; only commit ${sha.slice(0, 12)} is installed`);
     const tmp = fs.mkdtempSync(path.join(path.dirname(kit), '.kit-install-'));
     try {
-      const aside = publishKit(kit, sha, tmp);
-      fresh = { tmp, aside, ino: fs.lstatSync(kit).ino };
+      publishKit(kit, sha, tmp);
+      fresh = { tmp };
     } catch (e) {
       fs.rmSync(tmp, { recursive: true, force: true });
       throw e;
@@ -227,8 +223,7 @@ function installLocked({ kit, shim, text, sha, out, deps }) {
     else {
       try { (deps.writeShim ?? writeShim)(shim, text); } catch (e) {
         if (!fresh) throw new Fail(`could not write ${shim}: ${e.message}`);
-        if (rollbackKit(kit, sha, fresh.ino, fresh.tmp, fresh.aside)) throw new Fail(`could not write ${shim}: ${e.message}; the new kit was rolled back`);
-        throw new Fail(`could not write ${shim}: ${e.message}; the new kit at ${kit} changed since it was installed and was left in place`);
+        throw new Fail(`could not write ${shim}: ${e.message}; the new kit at ${kit} was left in place; rerun the installer to finish`);
       }
       out(`shim installed at ${shim}`);
     }
